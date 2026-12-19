@@ -1,0 +1,22 @@
+#!/bin/sh
+# dns-guard uci-defaults — 只在首次启动执行一次
+# 目标：确保 dnsmasq 独占 53 端口，三套 DNS 插件装而不跑
+
+# 保护 dnsmasq 的 53 端口（部分 DNS 插件会改成 6053 等）
+uci -q delete dhcp.@dnsmasq[0].dns_redirect
+uci -q set dhcp.@dnsmasq[0].port='53'
+uci -q delete dhcp.@dnsmasq[0].server   # 清掉指向未运行 DNS 的上游转发
+uci -q commit dhcp
+
+# 三个 DNS 服务保持 disable，不随开机启动
+for svc in smartdns mosdns adguardhome AdGuardHome; do
+  if [ -x "/etc/init.d/$svc" ]; then
+    /etc/init.d/$svc disable 2>/dev/null || true
+  fi
+done
+
+# 关闭各插件"自动设置 dnsmasq / 替换 53"的开关
+uci -q set smartdns.@smartdns[0].auto_set_dnsmasq='0' 2>/dev/null || true
+uci -q commit smartdns 2>/dev/null || true
+
+exit 0

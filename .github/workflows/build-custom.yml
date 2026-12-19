@@ -1,0 +1,157 @@
+name: Build custom FerroOS (patchedFork)
+
+# 放到 fork 的 .github/workflows/build-custom.yml
+# 触发：推送到 main / 手动。上游同步后 push 会自动重新编译你的定制固件。
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: custom-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout fork
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Free disk space
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+          sudo apt-get clean
+          df -h .
+          free -h
+
+      - name: Install build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y \
+            ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler file flex gawk gettext \
+            git gnutls-dev gperf haveged help2man intltool kmod libelf-dev libglib2.0-dev \
+            libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses-dev libpython3-dev \
+            libreadline-dev libssl-dev libtool libyaml-dev libz-dev lld llvm mkisofs \
+            ninja-build openssl p7zip p7zip-full patch pkgconf python3 python3-nacl \
+            libjson-c-dev python3-pip python3-ply python3-docutils python3-pyelftools \
+            qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo uglifyjs \
+            upx-ucl unzip wget xmlto xxd xz-utils zlib1g-dev zstd
+
+      # mosdns v5 需要 Go 1.25+；上游发版 workflow 用 1.24.6，这里按定制包需求提升。
+      - name: Setup Go 1.25
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.25'
+          cache: false
+
+      - name: Apply custom patches
+        run: |
+          set -euo pipefail
+          bash custom-patches/03-scripts/01-apply-patches.sh "$PWD/custom-patches"
+
+      # 官方 APK 私钥是私有 secret 且指纹写死，fork 无法复用。
+      # 这里生成一把本地自签名密钥：公钥编进固件 /etc/apk/keys，私钥仅本次编译使用。
+      # 代价：无法使用官方在线 kmod 源（但所有 kmod 已同批编进固件，不影响使用）。
+      - name: Generate local APK signing key
+        run: |
+          set -euo pipefail
+          umask 077
+          openssl ecparam -name prime256v1 -genkey -noout -out "$RUNNER_TEMP/custom-private.pem"
+          openssl pkey -in "$RUNNER_TEMP/custom-private.pem" -pubout -out public-key.pem
+          chmod 644 public-key.pem
+          echo "BUILD_KEY_APK_SEC=$RUNNER_TEMP/custom-private.pem" >> "$GITHUB_ENV"
+          echo "Generated local APK key (DER SHA256):"
+          openssl pkey -pubin -in public-key.pem -outform DER | sha256sum | cut -d' ' -f1
+
+      - name: Update feeds and build config
+        run: |
+          set -euo pipefail
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+          bash custom-patches/03-scripts/03-deploy-dns-guard.sh "$PWD" "$PWD/custom-patches"
+
+          python3 -B scripts/zwrt/prepare-ksmbd.py --root "$PWD"
+          tools/g100s-17n3/prepare-cpufreq.sh
+          tools/g100s-17n3/prepare-luci-wireless.sh
+          tools/g100s-17n3/prepare-luci-theme.sh
+          tools/g100s-17n3/prepare-ttyd.sh
+
+          go_root=$(go env GOROOT)
+          test -x "$go_root/bin/go"
+          printf 'CONFIG_GOLANG_EXTERNAL_BOOTSTRAP_ROOT="%s"\n' "$go_root" > "$RUNNER_TEMP/go.config"
+          tools/g100s-17n3/prepare-dual-profile.sh "$RUNNER_TEMP/g100.config" "$RUNNER_TEMP/go.config"
+          cp "$RUNNER_TEMP/g100.config" .config
+
+          # 追加 14 个定制包勾选（apply-patches 已写入三板 defconfig，这里同步到 .config）
+          cat custom-patches/02-config/custom-packages.config >> .config
+          make defconfig
+
+          # 关键门禁：保留官方对 kmod-tun 的禁用与三设备配置
+          grep -Fxq 'CONFIG_SIGNED_PACKAGES=y' .config
+          grep -Fxq 'CONFIG_USE_APK=y' .config
+          grep -Fxq '# CONFIG_PACKAGE_kmod-tun is not set' .config
+          test "$(grep -c '^CONFIG_TARGET_DEVICE_zte_zx279133_DEVICE_.*=y$' .config)" -eq 3
+          if grep -Eq '^CONFIG_(ALL_KMODS|BUILDBOT|TARGET_ALL_PROFILES|TARGET_PER_DEVICE_ROOTFS|PACKAGE_kmod-tun)=[ym]$' .config; then
+            echo "::error::Incompatible configuration"; exit 1
+          fi
+          echo "==> 定制包勾选核对:"
+          grep -E '^CONFIG_PACKAGE_(luci-app-passwall|luci-app-vnt|luci-app-easytier|luci-app-adguardhome|luci-theme-vantage|tailscale|luci-app-mosdns)=y$' .config || true
+
+          make -j4 download
+
+      - name: Build firmware
+        run: |
+          set -euo pipefail
+          jobs=$(nproc); (( jobs > 4 )) && jobs=4
+          ram_jobs=$(awk '/^MemTotal:/ {print int($2 / 2200000)}' /proc/meminfo)
+          (( jobs > ram_jobs )) && jobs=$ram_jobs
+          (( jobs < 1 )) && jobs=1
+          make -j"$jobs" || make -j1
+
+      # 不走官方 stage-dual-release.sh（硬校验官方 APK 指纹，CI 下禁止 override）。
+      # 自建固件只需 sysupgrade.bin + RAM 过渡包；过渡脚本不依赖 APK 私钥。
+      - name: Stage custom artifacts
+        run: |
+          set -euo pipefail
+          target="$PWD/bin/targets/zte/zx279133"
+          out="$RUNNER_TEMP/custom-out"
+          mkdir -p "$out"
+          ls -lh "$target"/*sysupgrade.bin
+          cp "$target"/*squashfs-sysupgrade.bin "$out"/
+
+          G100_VARIANT=464m tools/g100s-17n3/build-rescue-itb.sh "$out/G100SP-17N3-512M-transit.itb"
+          G100_VARIANT=256m tools/g100s-17n3/build-rescue-itb.sh "$out/G100SP-17N3-256M-transit.itb"
+          G100_VARIANT=17n6  tools/g100s-17n3/build-rescue-itb.sh "$out/G100SP-17N6-512M-transit.itb"
+
+          (cd "$out" && sha256sum * > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+          echo "==> staged artifacts:"
+          ls -lh "$out"
+
+      - name: Remove private key
+        if: always()
+        run: rm -f -- "$RUNNER_TEMP/custom-private.pem"
+
+      - name: Upload firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: ferroos-custom-${{ github.sha }}
+          path: ${{ runner.temp }}/custom-out/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30

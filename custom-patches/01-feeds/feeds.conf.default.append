@@ -1,0 +1,28 @@
+# ============================================================
+# FerroOS 定制补丁：追加软件源（追加到 feeds.conf.default 末尾）
+# 目标机型：G100P-17N3 512M（同布局 G100S-17N3 512M）
+# 基线：上游 Heroicus/ZWRT-G100S-17N3，iStoreOS 25.12
+# 注意：passwall 必须放在最前面，且需删除 packages feed 自带的旧核心库，
+#       否则会与 sing-box / xray-core / smartdns 等包版本冲突。
+# ============================================================
+
+# --- Passwall（放顶部，优先级高于其它 feed）---
+src-git passwall_packages https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git;main
+src-git passwall_luci https://github.com/Openwrt-Passwall/openwrt-passwall.git;main
+
+# --- 虚拟组网 / 内网穿透 ---
+src-git vnt https://github.com/lmq8267/luci-app-vnt.git;1.2.16
+src-git easytier https://github.com/EasyTier/luci-app-easytier.git;main
+src-git lucky https://github.com/sirpdboy/luci-app-lucky.git;main
+src-git virtualhere https://github.com/altman08/luci-app-virtualhere.git;main
+
+# --- DNS / 主题 ---
+src-git mosdns https://github.com/sbwml/luci-app-mosdns.git;v5
+src-git vantage https://github.com/anothaDev/luci-theme-vantage.git;main
+
+# 说明：
+#  - tailscale / zerotier / adguardhome / p910nd / smartdns / wireguard-rpcd
+#    已在上游 jjm2473/packages;istoreos-25.12 中，无需新增源。
+#  - wireguard 内核模块（kmod-wireguard）与工具由 OpenWrt 官方 packages feed
+#    提供，但上游 jjm2473/packages 未纳入；需在 03-scripts 中执行注入脚本，
+#    从 openwrt-25.12 分支拉取 wireguard 相关包。
