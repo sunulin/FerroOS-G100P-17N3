@@ -25,7 +25,7 @@
 
 ## 关键约束（务必先读）
 
-1. **kmod-tun 必须保持 not set**：上游用自研 `kmod-npu-tun`（`PROVIDES:=kmod-tun`）替代，VNT/EasyTier/tailscale 依赖由它满足。构建 workflow 会强制检查此项，勾选 `kmod-tun` 会导致编译失败。
+1. **kmod-tun 已改为真实内核包（第一次编译失败后的修复）**：上游标准 `KernelPackage/tun` 被 `@!TARGET_zte` 禁掉，另用 `kmod-npu-tun` 的 `PROVIDES:=kmod-tun` 虚拟顶替——这套机制在 OpenWrt 25.12 Kconfig 下与 78 个 `+kmod-tun` 依赖（tailscale/zerotier/vnt/easytier/sing-box/openvpn…）形成循环依赖，`make defconfig` 报 `recursive dependency detected` 而失败。`05-fix-kmod-tun.sh` 已修复：放开标准 tun 的平台限制并挂上 `+kmod-zte-npu`，删除 npu-tun 虚拟包，`.config` 中显式 `CONFIG_PACKAGE_kmod-tun=y`。实际加载的仍是同一个 `tun.ko` + NPU 驱动，加速路径不变。workflow 门禁已同步改为检查 `kmod-tun=y`。
 2. **三块板 defconfig 必须完全一致**：`prepare-dual-profile.sh` 会校验，除设备选择行外任何差异都会报错。补丁已对三个 defconfig 同步追加。
 3. **只建议做 512M 版**：14 个包 + passwall 核心库，256M 版（213M 可用）几乎肯定溢出。补丁同时套用三板，但 256M 编译可能因空间失败——失败时从 defconfig 移除 `-256m` 设备行即可。
 4. **Go 版本**：mosdns v5 需要 Go 1.25+，上游 workflow 用 1.24.6，本地编译请装 Go 1.25 或更新。

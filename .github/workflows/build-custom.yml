@@ -64,6 +64,8 @@ jobs:
         run: |
           set -euo pipefail
           bash custom-patches/03-scripts/01-apply-patches.sh "$PWD/custom-patches"
+          # 修复 Kconfig 循环依赖：npu-tun 虚拟顶替 -> 真实 kmod-tun
+          bash custom-patches/03-scripts/05-fix-kmod-tun.sh "$PWD"
 
       # 官方 APK 私钥是私有 secret 且指纹写死，fork 无法复用。
       # 这里生成一把本地自签名密钥：公钥编进固件 /etc/apk/keys，私钥仅本次编译使用。
@@ -102,12 +104,12 @@ jobs:
           cat custom-patches/02-config/custom-packages.config >> .config
           make defconfig
 
-          # 关键门禁：保留官方对 kmod-tun 的禁用与三设备配置
+          # 关键门禁：保留官方签名/APK/三设备配置；kmod-tun 已改为真实包（修复循环依赖）
           grep -Fxq 'CONFIG_SIGNED_PACKAGES=y' .config
           grep -Fxq 'CONFIG_USE_APK=y' .config
-          grep -Fxq '# CONFIG_PACKAGE_kmod-tun is not set' .config
+          grep -Fxq 'CONFIG_PACKAGE_kmod-tun=y' .config
           test "$(grep -c '^CONFIG_TARGET_DEVICE_zte_zx279133_DEVICE_.*=y$' .config)" -eq 3
-          if grep -Eq '^CONFIG_(ALL_KMODS|BUILDBOT|TARGET_ALL_PROFILES|TARGET_PER_DEVICE_ROOTFS|PACKAGE_kmod-tun)=[ym]$' .config; then
+          if grep -Eq '^CONFIG_(ALL_KMODS|BUILDBOT|TARGET_ALL_PROFILES|TARGET_PER_DEVICE_ROOTFS)=[ym]$' .config; then
             echo "::error::Incompatible configuration"; exit 1
           fi
           echo "==> 定制包勾选核对:"
