@@ -94,6 +94,9 @@ jobs:
           # VNT feed 的 tag 1.2.16 里 Makefile 下载 URL 少写 v 导致 404，改指 lmq8267/vnt-Redir
           bash custom-patches/03-scripts/08-fix-vnt.sh "$PWD"
           bash custom-patches/03-scripts/03-deploy-dns-guard.sh "$PWD" "$PWD/custom-patches"
+          # mosdns 核心包与 luci 包都提供 /etc/init.d/mosdns 时 apk 会报文件冲突；
+          # 仅当核心包自带 init 时才删 luci 那份（FerroOS 核心不带 init，会自动跳过）
+          bash custom-patches/03-scripts/10-fix-mosdns-init.sh "$PWD"
 
           python3 -B scripts/zwrt/prepare-ksmbd.py --root "$PWD"
           tools/g100s-17n3/prepare-cpufreq.sh
