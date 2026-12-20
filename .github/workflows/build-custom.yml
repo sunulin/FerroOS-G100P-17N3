@@ -53,12 +53,16 @@ jobs:
             qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo uglifyjs \
             upx-ucl unzip wget xmlto xxd xz-utils zlib1g-dev zstd
 
-      # mosdns v5 需要 Go 1.25+；上游发版 workflow 用 1.24.6，这里按定制包需求提升。
-      - name: Setup Go 1.25
+      # mosdns v5 需要 Go 1.25+；v2ray-plugin v5.57.0 的 go.mod 要求 go >= 1.26.11。
+      # feed 默认 Go 1.26.9 不够，这里把 bootstrap 与目标工具链统一提升到 1.27.1。
+      - name: Setup Go 1.27.1
         uses: actions/setup-go@v5
         with:
-          go-version: '1.25'
+          go-version: '1.27.1'
           cache: false
+
+      - name: Setup Rust musl target
+        run: rustup target add aarch64-unknown-linux-musl
 
       - name: Apply custom patches
         run: |
@@ -86,6 +90,7 @@ jobs:
           set -euo pipefail
           ./scripts/feeds update -a
           ./scripts/feeds install -a
+          bash custom-patches/03-scripts/07-use-go-127.sh "$PWD"
           bash custom-patches/03-scripts/03-deploy-dns-guard.sh "$PWD" "$PWD/custom-patches"
 
           python3 -B scripts/zwrt/prepare-ksmbd.py --root "$PWD"
@@ -124,7 +129,7 @@ jobs:
           ram_jobs=$(awk '/^MemTotal:/ {print int($2 / 2200000)}' /proc/meminfo)
           (( jobs > ram_jobs )) && jobs=$ram_jobs
           (( jobs < 1 )) && jobs=1
-          make -j"$jobs" || make -j1
+          make -j"$jobs" || make -j1 V=s
 
       # 不走官方 stage-dual-release.sh（硬校验官方 APK 指纹，CI 下禁止 override）。
       # 自建固件只需 sysupgrade.bin + RAM 过渡包；过渡脚本不依赖 APK 私钥。

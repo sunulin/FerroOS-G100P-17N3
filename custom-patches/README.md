@@ -28,9 +28,10 @@
 1. **kmod-tun 已改为真实内核包（第一次编译失败后的修复）**：上游标准 `KernelPackage/tun` 被 `@!TARGET_zte` 禁掉，另用 `kmod-npu-tun` 的 `PROVIDES:=kmod-tun` 虚拟顶替——这套机制在 OpenWrt 25.12 Kconfig 下与 78 个 `+kmod-tun` 依赖（tailscale/zerotier/vnt/easytier/sing-box/openvpn…）形成循环依赖，`make defconfig` 报 `recursive dependency detected` 而失败。`05-fix-kmod-tun.sh` 已修复：放开标准 tun 的平台限制并挂上 `+kmod-zte-npu`，删除 npu-tun 虚拟包，`.config` 中显式 `CONFIG_PACKAGE_kmod-tun=y`。实际加载的仍是同一个 `tun.ko` + NPU 驱动，加速路径不变。workflow 门禁已同步改为检查 `kmod-tun=y`。
 2. **三块板 defconfig 必须完全一致**：`prepare-dual-profile.sh` 会校验，除设备选择行外任何差异都会报错。补丁已对三个 defconfig 同步追加。
 3. **只建议做 512M 版**：14 个包 + passwall 核心库，256M 版（213M 可用）几乎肯定溢出。补丁同时套用三板，但 256M 编译可能因空间失败——失败时从 defconfig 移除 `-256m` 设备行即可。
-4. **Go 版本**：mosdns v5 需要 Go 1.25+，上游 workflow 用 1.24.6，本地编译请装 Go 1.25 或更新。
-5. **签名**：上游 APK/kmod 签名密钥为官方私有，你的 fork 无法复用。同源码树编译的包无签名问题；但在线 kmod 源 URL 指向官方，运行时可能拉取失败——因所有 kmod 已编进固件，不影响使用。
-6. **VirtualHere**：`luci-app-virtualhere` 只是管理界面，需自行部署官方 VirtualHere 二进制（闭源）。
+4. **Go 版本**：mosdns v5 需要 Go 1.25+，v2ray-plugin v5.57.0 的 `go.mod` 要求 Go >= 1.26.11；feed 默认 Go 1.26.9 不满足。CI 已用 `07-use-go-127.sh` 把目标工具链切到 1.27.1；本地编译请装 Go 1.27.1。
+5. **Rust 目标**：`zte-core` 用 Rust 交叉编译，需 `rustup target add aarch64-unknown-linux-musl`（CI 已自动执行）。
+6. **签名**：上游 APK/kmod 签名密钥为官方私有，你的 fork 无法复用。同源码树编译的包无签名问题；但在线 kmod 源 URL 指向官方，运行时可能拉取失败——因所有 kmod 已编进固件，不影响使用。
+7. **VirtualHere**：`luci-app-virtualhere` 只是管理界面，需自行部署官方 VirtualHere 二进制（闭源）。
 
 ## 套用步骤
 
@@ -60,7 +61,9 @@ FerroOS-custom-patches/
 │   ├── 01-apply-patches.sh              # 主套用脚本
 │   ├── 02-inject-wireguard.sh           # wireguard 注入
 │   ├── 03-deploy-dns-guard.sh           # DNS guard 部署
-│   └── 04-build.sh                      # 编译参考脚本
+│   ├── 04-build.sh                      # 编译参考脚本
+│   ├── 05-fix-kmod-tun.sh               # 修复 kmod-tun Kconfig 循环依赖
+│   └── 07-use-go-127.sh                 # 把目标 Go 工具链切到 1.27
 ├── 04-dns-guard/
 │   ├── Makefile                         # dns-guard 包定义
 │   └── 99-dns-guard                     # 运行期保护 uci-defaults
