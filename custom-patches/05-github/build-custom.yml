@@ -91,6 +91,8 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
           bash custom-patches/03-scripts/07-use-go-127.sh "$PWD"
+          # VNT feed 的 tag 1.2.16 里 Makefile 下载 URL 少写 v 导致 404，改指 lmq8267/vnt-Redir
+          bash custom-patches/03-scripts/08-fix-vnt.sh "$PWD"
           bash custom-patches/03-scripts/03-deploy-dns-guard.sh "$PWD" "$PWD/custom-patches"
 
           python3 -B scripts/zwrt/prepare-ksmbd.py --root "$PWD"
