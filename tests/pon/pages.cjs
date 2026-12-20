@@ -6,6 +6,7 @@ const app = require('node:path').resolve(__dirname, '../../package/zte/luci-app-
 const read = path => require('node:fs').readFileSync(app + '/' + path, 'utf8');
 const acl = JSON.parse(read('root/usr/share/rpcd/acl.d/luci-app-zte-pon.json'))['luci-app-zte-pon'];
 const fields = {}, notices = [], applies = [], writes = [], values = {};
+let rpcFailures = 0, telemetry = [];
 let snapshot, command, changes = {}, fail = false, oltOverview = null;
 function E(tag, attr = {}, content = []) {
 	const el = {
@@ -53,6 +54,11 @@ const env = {
 		if (d.method === 'olt_overview')
 			return oltOverview;
 		assert(['tick','snapshot'].includes(d.method));
+		telemetry.push(d.method);
+		if (rpcFailures > 0) {
+			rpcFailures--;
+			throw new Error('temporary RPC failure');
+		}
 		return snapshot;
 	} },
 	fs: { read: async () => '', exec: async (path, args) => command(args[0], path, args), exec_direct: async () => null },
@@ -71,7 +77,7 @@ const diag = load('view/zte-pon/diagnostics');
 const reply = obj => ({code: 0, stdout: JSON.stringify(obj)});
 const driver = {present:true, mode:'xgpon', onu_state:'O5 (Operation)', tx_enabled:'1', rx_los:'0'};
 const data = {ok:true, engine:'shm-seqlock-v4', seq:2, static_gen:1, driver,
-	factory:{model:'fixture'}, optical:{rx_power_dbm:-18.42, tx_power_dbm:2.46, vcc_v:3.31},
+	factory:{model:'fixture', mac:'00:11:22:33:ff:fa'}, optical:{rx_power_dbm:-18.42, tx_power_dbm:2.46, vcc_v:3.31},
 	pond:{authentication_status:1, backend_state:'ready'}, npu:{ports:[{name:'pon', up:true}]}};
 async function test() {
 	assert(!acl.write.ubus.uci?.includes('commit'));
@@ -83,6 +89,11 @@ async function test() {
 	assert(acl.read.file['/usr/sbin/zte-pon-mgr capabilities'].includes('exec'));
 	snapshot = data;
 	const initial = await api.pollTelemetry(null,true);
+	telemetry = [];
+	rpcFailures = 1;
+	const recovered = await api.pollTelemetry(initial, false);
+	assert.equal(recovered.engine, 'shm-seqlock-v4');
+	assert.deepEqual(telemetry, ['tick', 'snapshot']);
 	const statusPage = status.render(initial);
 	const r = status.refs;
 	assert.equal(all(statusPage).some(n => String(n.className || '').includes('zont-subnav')), false);
@@ -204,7 +215,9 @@ async function test() {
 	assert.doesNotMatch(api.humanState(ep,data.pond).title,/O5/);
 	snapshot = {ok:false};
 	command = () => reply({driver,optical:{rx_power_dbm:null}});
+	telemetry = [];
 	const compat = await api.pollTelemetry(initial,false);
+	assert.deepEqual(telemetry, ['tick', 'snapshot']);
 	assert.equal(compat.engine,'compat-cli');
 	assert.equal(compat.factory,undefined);
 	assert.equal(compat.optical.rx_power_dbm,null);
@@ -213,6 +226,23 @@ async function test() {
 	snapshot = data;
 	command = () => reply({supported_modes:['xgpon','10gepon_asym']});
 	const configPage = await config.render(await config.load());
+	assert.equal(api.factoryPonMac({mac: '00:11:22:ff:ff:fe'}), '00:11:22:00:00:06');
+	assert.equal(api.factoryPonMac({mac: 'not a MAC'}), '');
+	assert.equal(fields.macaddr.placeholder, '00:11:22:34:00:02');
+	const originalGet = env.uci.get;
+	let clone = '02:11:22:33:44:55';
+	env.uci.get = () => clone;
+	env.uci.unset = () => { clone = null; };
+	assert.equal(fields.macaddr.cfgvalue('main'), clone);
+	fields.macaddr.write('main', '001122340002');
+	assert.equal(clone, null);
+	fields.macaddr.write('main', '02:11:22:33:44:55');
+	assert.deepEqual(writes.pop(), ['pon','main','macaddr','02:11:22:33:44:55']);
+	clone = '00-11-22-33-FF-FA';
+	assert.equal(fields.macaddr.cfgvalue('main'), '');
+	fields.macaddr.remove('main');
+	assert.equal(clone, null);
+	env.uci.get = originalGet;
 	assert.equal(all(configPage).some(n => String(n.className || '').includes('zont-subnav')), false);
 	assert.equal(all(configPage).some(n => String(n.className || '').includes('zont-kpi-grid')), false);
 	assert.deepEqual(fields.mode.options,['xgpon','10gepon_asym']);

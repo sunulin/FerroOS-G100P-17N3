@@ -137,6 +137,19 @@ function ensure_batman_network(enable) {
 	return false;
 }
 
+/* Issue #24: persist wireless UCI to flash before driver reload and serialize clean
+ * down/up restarts whenever VAP topology changes to avoid mt7996e hot-swap panics. */
+function exec_safe_wifi_apply(clean_restart, reason) {
+	system('sync >/dev/null 2>&1');
+	const tag = replace('' + (reason || 'wireless_update'), /[^0-9A-Za-z_.-]/g, '_');
+	if (clean_restart) {
+		system(sprintf('logger -t zte-meshd "VAP topology change (%s); running sync + serialized wifi down/sleep 2/up" >/dev/null 2>&1', tag));
+		system('(trap \'/bin/lock -u /var/lock/zmesh-wifi.lock 2>/dev/null || true\' EXIT; /bin/lock /var/lock/zmesh-wifi.lock 2>/dev/null || true; /sbin/wifi down; sleep 2; /sbin/wifi up) >/dev/null 2>&1 &');
+	} else {
+		system('(trap \'/bin/lock -u /var/lock/zmesh-wifi.lock 2>/dev/null || true\' EXIT; /bin/lock /var/lock/zmesh-wifi.lock 2>/dev/null || true; /sbin/wifi reload) >/dev/null 2>&1 &');
+	}
+}
+
 /* Remove zmesh-managed VAPs / MLD sections and re-enable any suspended default VAPs */
 function teardown_managed_wireless() {
 	let changed = false;
@@ -171,7 +184,7 @@ function teardown_managed_wireless() {
 
 		if (uci_dirty) {
 			uci.commit('wireless');
-			system('/sbin/wifi reload >/dev/null 2>&1 &');
+			exec_safe_wifi_apply(true, 'teardown_managed_wireless');
 			changed = true;
 		}
 	}
@@ -271,6 +284,9 @@ const state = {
 	acked_cfg_ver: 0,
 	tx_status: 'synced',
 	last_wireless_sig: '',
+	radio5g_health_timer: null,
+	radio5g_heal_attempts: 0,
+	radio5g_heal_sig: '',
 	sched_mute_all: false,
 	sched_mute_guest: false,
 	sched_mute_led: false,
@@ -369,6 +385,91 @@ function derive_bh_ap_key(profile) {
 	if (length(seed) >= 20)
 		return substr(seed, 0, 24);
 	return substr(seed + '5a575254424841504b4559303132', 0, 24);
+}
+
+/* Compute effective main AP SSID per band to prevent duplicate extra_bss slots (Issue #24) */
+function compute_main_ssids_by_band(profile, node_ov) {
+	const p = profile || {};
+	const sfx = p.essid_suffix || '-5G';
+	const raw = node_ov?.ssid_override || p.ssid || 'ZWRT';
+	const s2g = utf8_truncate(raw, 32);
+	let s5g = s2g;
+	let s5gh = s2g;
+	let s6g = s2g;
+	if (!p.smart_connect) {
+		if (!node_ov?.ssid_override) {
+			s5g = length(p.ssid_5g || '') ?
+			      utf8_truncate(p.ssid_5g, 32) :
+			      (utf8_truncate(raw, 32 - length(sfx)) + sfx);
+			s5gh = length(p.ssid_5gh || '') ?
+			       utf8_truncate(p.ssid_5gh, 32) :
+			       (length(p.ssid_5g || '') ?
+				utf8_truncate(p.ssid_5g, 32) :
+				(utf8_truncate(raw, 32 - length(sfx)) + sfx + '-2'));
+			s6g = utf8_truncate(raw, 29) + '-6G';
+		}
+	}
+	return { '2g': s2g, '5g': s5g, '5gh': s5gh, '6g': s6g };
+}
+
+/* Filter out empty/duplicate extra_bss entries and collisions with main/guest/iot/backhaul SSIDs (Issue #24) */
+function dedupe_extra_bss(raw_list, profile, node_ov) {
+	const out = [];
+	const p = profile || {};
+	const mains = compute_main_ssids_by_band(p, node_ov);
+	const seen_2g = {};
+	const seen_5g = {};
+	if (length(mains['2g'])) seen_2g[mains['2g']] = true;
+	if (length(mains['5g'])) seen_5g[mains['5g']] = true;
+	if (length(mains['5gh'])) seen_5g[mains['5gh']] = true;
+	if (p.guest_enabled && length(p.guest_ssid || '')) {
+		const gs = utf8_truncate(p.guest_ssid, 32);
+		seen_2g[gs] = true;
+		seen_5g[gs] = true;
+	}
+	if (p.iot_enabled && length(p.iot_ssid || ''))
+		seen_2g[utf8_truncate(p.iot_ssid, 32)] = true;
+	const bh_s = derive_bh_ap_ssid(p);
+	if (length(bh_s)) {
+		seen_2g[bh_s] = true;
+		seen_5g[bh_s] = true;
+	}
+
+	for (let eb in (raw_list || [])) {
+		if (length(out) >= 4)
+			break;
+		const ssid = utf8_truncate(trim('' + (eb?.ssid ?? '')), 32);
+		if (!length(ssid))
+			continue;
+		const band = (eb?.band in [ '2g', '5g', 'both' ]) ? eb.band : 'both';
+		const dup_2g = (band == '2g' || band == 'both') && !!seen_2g[ssid];
+		const dup_5g = (band == '5g' || band == 'both') && !!seen_5g[ssid];
+		let eff_band = band;
+		if (band == '2g') {
+			if (dup_2g) continue;
+		} else if (band == '5g') {
+			if (dup_5g) continue;
+		} else {
+			if (dup_2g && dup_5g) continue;
+			else if (dup_5g) eff_band = '2g';
+			else if (dup_2g) eff_band = '5g';
+		}
+		if (eff_band == '2g' || eff_band == 'both')
+			seen_2g[ssid] = true;
+		if (eff_band == '5g' || eff_band == 'both')
+			seen_5g[ssid] = true;
+		push(out, {
+			id: eb?.id || `bss_${length(out) + 1}`,
+			enabled: eb?.enabled !== false && eb?.enabled !== '0',
+			band: eff_band,
+			ssid: ssid,
+			key: '' + (eb?.key || ''),
+			encryption: (eb?.encryption in [ 'sae-mixed', 'sae', 'psk2', 'none' ]) ? eb.encryption : 'psk2',
+			hidden: eb?.hidden === true || eb?.hidden === '1',
+			isolate: eb?.isolate === true || eb?.isolate === '1'
+		});
+	}
+	return out;
 }
 
 function has_local_triband_5gh() {
@@ -969,8 +1070,8 @@ function restore_network_backup(force_default_fallback, is_explicit_unbind) {
 		if (uci.get('zte_mesh', nsec_u))
 			uci.delete('zte_mesh', nsec_u);
 		uci.commit('zte_mesh');
-		teardown_managed_wireless();
-		system('/sbin/wifi reload >/dev/null 2>&1 &');
+		if (!teardown_managed_wireless())
+			exec_safe_wifi_apply(true, 'unbind_restore');
 	} else {
 		for (let f in [ 'network', 'dhcp', 'firewall', 'wireless', 'zte_mesh' ]) {
 			const bp = `${NET_BAK_DIR}/${f}`;
@@ -1051,7 +1152,7 @@ function restore_network_backup(force_default_fallback, is_explicit_unbind) {
 		system('/etc/init.d/odhcpd reload >/dev/null 2>&1');
 		system('(/etc/init.d/network reload; ifup lan; ifup wan; sleep 3; /etc/init.d/dropbear reload) >/dev/null 2>&1 &');
 		system('/etc/init.d/firewall reload >/dev/null 2>&1 &');
-		system('/sbin/wifi reload >/dev/null 2>&1 &');
+		exec_safe_wifi_apply(true, 'restore_network_backup');
 	}
 	return restored;
 }
@@ -1066,7 +1167,7 @@ function recover_pending_rollback() {
 		rename(WIRELESS_BAK_PATH, '/etc/config/wireless');
 		unlink(WIRELESS_PENDING_SENTINEL);
 		state.tx_status = 'rolled_back';
-		system('/sbin/wifi reload >/dev/null 2>&1 &');
+		exec_safe_wifi_apply(true, 'recover_pending_rollback');
 	}
 }
 
@@ -1859,6 +1960,8 @@ function load_config() {
 		overrides: {}
 	};
 
+	state.cfg.extra_bss = dedupe_extra_bss(extra_bss, state.cfg, null);
+
 	const effective_led_on = state.cfg.led_enabled && !state.sched_mute_led && !state.remote_led_muted;
 	if (!effective_led_on) {
 		if (!state.panel_led_initialized || state.panel_led_enabled ||
@@ -2075,6 +2178,130 @@ function detect_controller_wired_port() {
 	return null;
 }
 
+function controller_all_peers_wired() {
+	if (state.role != 'controller')
+		return false;
+	let total = 0;
+	for (let pid, p in (state.peers || {})) {
+		if (!p || p.online === false)
+			continue;
+		total++;
+		const bt = lc('' + (p.backhaul_type || ''));
+		if (bt != 'wired' && bt != 'fttr')
+			return false;
+	}
+	return total > 0;
+}
+
+/* Issue #24: never stack 802.11s mesh0 with zmesh_bh_ap on the same 5G radio or when all backhaul is wired */
+function should_suppress_mesh0(profile, r, bh_ap_created_on_radio, use_em_bsta, suppress_agent_wlbh) {
+	if (profile.backhaul_mode == 'wired' || suppress_agent_wlbh || state.wired_bh_active)
+		return true;
+	if (bh_ap_created_on_radio || use_em_bsta)
+		return true;
+	if (profile.backhaul_mode == 'auto' && controller_all_peers_wired())
+		return true;
+	return false;
+}
+
+function teardown_stale_mesh0_netdev() {
+	if (access('/sys/class/net/mesh0')) {
+		system('ip link set dev mesh0 nomaster >/dev/null 2>&1; ip link set dev mesh0 down >/dev/null 2>&1; iw dev mesh0 del >/dev/null 2>&1');
+	}
+}
+
+function check_5g_ap_health(expected_5g_radios) {
+	const wstat = bus_call('network.wireless', 'status') || {};
+	for (let sec in (expected_5g_radios || [])) {
+		const rad = wstat[sec];
+		if (type(rad) == 'object') {
+			if (rad.up !== true || rad.pending === true)
+				return { healthy: false, reason: 'wireless_not_up', failed_radio: sec };
+			if (type(rad.errors) == 'array' && length(rad.errors) > 0)
+				return { healthy: false, reason: 'wireless_error', failed_radio: sec };
+		}
+	}
+
+	let enabled_5g = 0;
+	for (let name in bus_list()) {
+		if (index(name, 'hostapd.') != 0 || name == 'hostapd.zmesh_bh_ap')
+			continue;
+		const st = bus_call(name, 'get_status') || {};
+		const freq = +(st.freq || 0);
+		if (freq < 4900 || freq >= 5925)
+			continue;
+		const status_u = uc('' + (st.status || ''));
+		const bssid = '' + (st.bssid || '');
+		const is_enabled = (status_u == 'ENABLED' || status_u == 'AP-ENABLED') ||
+				   (st.disabled !== true && length(bssid) >= 17 &&
+				    status_u != 'DISABLED' && status_u != 'UNINITIALIZED');
+		if (is_enabled)
+			enabled_5g++;
+	}
+
+	if (enabled_5g == 0) {
+		return {
+			healthy: false,
+			reason: '5g_ap_not_enabled',
+			failed_radio: (expected_5g_radios && length(expected_5g_radios) > 0) ? expected_5g_radios[0] : 'radio1'
+		};
+	}
+	return { healthy: true, reason: 'ok', enabled_5g_vaps: enabled_5g };
+}
+
+/* Issue #24: post-reload 5G AP health watchdog & clean per-radio self-healing (no full reboot required) */
+function schedule_5g_ap_health_check(radios, profile, node_ov, sig) {
+	if (state.radio5g_health_timer) {
+		state.radio5g_health_timer.cancel();
+		state.radio5g_health_timer = null;
+	}
+	if (state.sched_mute_all)
+		return;
+
+	const expected_5g = [];
+	for (let r in (radios || [])) {
+		if (r.band != '5g')
+			continue;
+		const is_5gh = (r.subband == '5gh');
+		const bkey = is_5gh ? 'band_5gh' : 'band_5g';
+		const dis = ((node_ov?.[`${bkey}_disabled`] ?? node_ov?.band_5g_disabled) == '1');
+		if (!dis)
+			push(expected_5g, r.section);
+	}
+	if (!length(expected_5g))
+		return;
+
+	if (state.radio5g_heal_sig != sig) {
+		state.radio5g_heal_sig = sig;
+		state.radio5g_heal_attempts = 0;
+	}
+
+	state.radio5g_health_timer = uloop.timer(10000, () => {
+		state.radio5g_health_timer = null;
+		const res = check_5g_ap_health(expected_5g);
+		if (res.healthy) {
+			state.radio5g_heal_attempts = 0;
+			return;
+		}
+		const target = res.failed_radio || expected_5g[0];
+		if (!match('' + target, /^[0-9A-Za-z_.-]+$/))
+			return;
+		if (state.radio5g_heal_attempts >= 2) {
+			warn(sprintf('zte-meshd: 5G AP (%s) still not AP-ENABLED (%s) after 2 self-heal attempts\n',
+				     target, res.reason));
+			return;
+		}
+		state.radio5g_heal_attempts++;
+		warn(sprintf('zte-meshd: 5G AP (%s) failed health check (%s); running clean wifi down/cleanup/up (attempt %d/2)\n',
+			     target, res.reason, state.radio5g_heal_attempts));
+		system(sprintf('logger -t zte-meshd "5G AP %s unhealthy (%s); self-healing via wifi down/up (attempt %d/2)" >/dev/null 2>&1',
+			       target, res.reason, state.radio5g_heal_attempts));
+		system(sprintf('(trap \'/bin/lock -u /var/lock/zmesh-wifi.lock 2>/dev/null || true\' EXIT; /bin/lock /var/lock/zmesh-wifi.lock 2>/dev/null || true; /sbin/wifi down %s; ip link set dev mesh0 nomaster 2>/dev/null; ip link set dev mesh0 down 2>/dev/null; iw dev mesh0 del 2>/dev/null; sleep 2; /sbin/wifi up %s) >/dev/null 2>&1 &',
+			       target, target));
+		schedule_5g_ap_health_check(radios, profile, node_ov, sig);
+	});
+}
+
 function apply_local_wireless(profile, node_ov, is_remote_push, skip_wifi_reload) {
 	if (state.role == 'master')
 		return;
@@ -2119,12 +2346,13 @@ function apply_local_wireless(profile, node_ov, is_remote_push, skip_wifi_reload
 				     profile.backhaul_mode == 'auto' &&
 				     state.wired_bh_active);
 
-	const sig = sprintf('%s|%s|%s|%J|%J|%d|%d|%d',
+	const sig = sprintf('%s|%s|%s|%J|%J|%d|%d|%d|%d',
 			    state.role, state.hal.name, join(',', radio_keys),
 			    core_prof, node_ov || {},
 			    state.sched_mute_all ? 1 : 0,
 			    state.sched_mute_guest ? 1 : 0,
-			    suppress_agent_wlbh ? 1 : 0);
+			    suppress_agent_wlbh ? 1 : 0,
+			    state.wired_bh_active ? 1 : 0);
 	if (length(state.last_wireless_sig) > 0 && sig == state.last_wireless_sig) {
 		if (is_remote_push && state.role == 'agent') {
 			state.acked_cfg_ver = state.pending_cfg_ver;
@@ -2173,7 +2401,8 @@ function apply_local_wireless(profile, node_ov, is_remote_push, skip_wifi_reload
 					unlink(WIRELESS_PENDING_SENTINEL);
 					state.last_wireless_sig = '';
 					state.tx_status = 'rolled_back';
-					system('/sbin/wifi reload >/dev/null 2>&1 &');
+					system('sync >/dev/null 2>&1');
+					system('(trap \'/bin/lock -u /var/lock/zmesh-wifi.lock 2>/dev/null || true\' EXIT; /bin/lock /var/lock/zmesh-wifi.lock 2>/dev/null || true; /sbin/wifi down; sleep 2; /sbin/wifi up) >/dev/null 2>&1 &');
 				}
 			});
 		}
@@ -2186,6 +2415,43 @@ function apply_local_wireless(profile, node_ov, is_remote_push, skip_wifi_reload
 
 	const uci = cursor();
 	uci.load('wireless');
+
+	/* Issue #24: snapshot VAP topology before/after UCI rewrite so any VAP add/del,
+	 * default_radio* toggle, extra_bss change, or BSSID<->SSID slot swap triggers
+	 * sync + clean serialized wifi down/sleep 2/up instead of in-place wifi reload. */
+	const snap_vap_topology = (u) => {
+		const snap = {};
+		u.foreach('wireless', 'wifi-iface', (s) => {
+			const name = s['.name'];
+			if (!name)
+				return;
+			const dev_s = (type(s.device) == 'array') ? join(',', s.device) : (s.device || '');
+			const dis_s = (s.disabled == '1') ? '1' : '0';
+			const mgr_s = (s.zmesh_managed == '1') ? '1' : '0';
+			snap['iface:' + name] = sprintf('%s|%s|%s|%s|%s|%s|%s',
+				dev_s, s.mode || '', s.ifname || '', dis_s, s.ssid || '', s.mld || '', mgr_s);
+		});
+		u.foreach('wireless', 'wifi-mld', (m) => {
+			const name = m['.name'];
+			if (!name)
+				return;
+			snap['mld:' + name] = sprintf('%s|%s',
+				m.ssid || '', (m.zmesh_managed == '1') ? '1' : '0');
+		});
+		return snap;
+	};
+	const detect_vap_topology_change = (before_map, after_map) => {
+		for (let k, v in before_map) {
+			if (after_map[k] != v)
+				return true;
+		}
+		for (let k, v in after_map) {
+			if (before_map[k] != v)
+				return true;
+		}
+		return false;
+	};
+	const before_vaps = snap_vap_topology(uci);
 
 	const stale = [];
 	uci.foreach('wireless', 'wifi-iface', (s) => {
@@ -2215,6 +2481,7 @@ function apply_local_wireless(profile, node_ov, is_remote_push, skip_wifi_reload
 
 	const ft_key = derive_ft_kh_key(profile.mesh_token);
 	const sfx = profile.essid_suffix || '-5G';
+	const clean_extra_bss = dedupe_extra_bss(profile.extra_bss || [], profile, node_ov);
 	let band_idx = 0;
 	let bh_created = false;
 	let bh_ap_created = false;
@@ -2224,12 +2491,14 @@ function apply_local_wireless(profile, node_ov, is_remote_push, skip_wifi_reload
 		band_idx++;
 		const sec_key = sanitize_uci_sec(r.section);
 		const is_5gh = (r.subband == '5gh');
+		const radio_used_ssids = {};
+		let bh_ap_created_on_radio = false;
 		const bkey = is_5gh ? 'band_5gh' : `band_${r.band}`;
 		const fb_bkey = `band_${r.band}`;
 		const dis = ((node_ov?.[`${bkey}_disabled`] ?? node_ov?.[`${fb_bkey}_disabled`]) == '1') ? '1' : '0';
 		let chan = node_ov?.[`${bkey}_channel`] || node_ov?.[`${fb_bkey}_channel`] || r.channel || 'auto';
 		if (!bh_created && !is_5gh && r.band == profile.backhaul_band &&
-		    profile.backhaul_mode != 'wired' && !suppress_agent_wlbh &&
+		    profile.backhaul_mode != 'wired' && !suppress_agent_wlbh && !state.wired_bh_active &&
 		    profile.arch_mode != 'zte_oem_1905' && !use_em_bsta)
 			chan = profile.backhaul_channel || '36';
 
@@ -2309,6 +2578,7 @@ function apply_local_wireless(profile, node_ov, is_remote_push, skip_wifi_reload
 			if (!profile.hidden && r.band != '6g' && use_key)
 				uci.set('wireless', ap_sec, 'wps_pushbutton', '1');
 			uci.set('wireless', ap_sec, 'ssid', vap_ssid);
+			radio_used_ssids[vap_ssid] = true;
 			uci.set('wireless', ap_sec, 'hidden', profile.hidden ? '1' : '0');
 			uci.set('wireless', ap_sec, 'encryption', eff_enc);
 			if (use_key) {
@@ -2357,6 +2627,7 @@ function apply_local_wireless(profile, node_ov, is_remote_push, skip_wifi_reload
 			uci.set('wireless', g_sec, 'mode', 'ap');
 			uci.set('wireless', g_sec, 'isolate', '1');
 			uci.set('wireless', g_sec, 'ssid', utf8_truncate(profile.guest_ssid, 32));
+			radio_used_ssids[utf8_truncate(profile.guest_ssid, 32)] = true;
 			uci.set('wireless', g_sec, 'encryption', length(profile.guest_key) >= 8 ? 'psk2' : 'none');
 			if (length(profile.guest_key) >= 8)
 				uci.set('wireless', g_sec, 'key', profile.guest_key);
@@ -2372,20 +2643,25 @@ function apply_local_wireless(profile, node_ov, is_remote_push, skip_wifi_reload
 			uci.set('wireless', iot_sec, 'network', 'lan');
 			uci.set('wireless', iot_sec, 'mode', 'ap');
 			uci.set('wireless', iot_sec, 'ssid', utf8_truncate(profile.iot_ssid, 32));
+			radio_used_ssids[utf8_truncate(profile.iot_ssid, 32)] = true;
 			uci.set('wireless', iot_sec, 'encryption', has_ik ? 'psk2' : 'none');
 			if (has_ik)
 				uci.set('wireless', iot_sec, 'key', profile.iot_key);
 		}
 
-		/* 3. Extra Multi-BSS Slots (IoT / Dedicated band slots, D-049) */
+		/* 3. Extra Multi-BSS Slots (IoT / Dedicated band slots, D-049; SSID-deduplicated vs main BSS for Issue #24) */
 		if (!state.sched_mute_all) {
 			let slot_idx = 0;
-			for (let eb in (profile.extra_bss || [])) {
-				slot_idx++;
-				if (!eb.enabled || !length(eb.ssid || '') || slot_idx > 4)
+			for (let eb in clean_extra_bss) {
+				if (!eb.enabled || !length(eb.ssid || '') || slot_idx >= 4)
 					continue;
 				if (eb.band != 'both' && eb.band != r.band)
 					continue;
+				const e_ssid = utf8_truncate(eb.ssid, 32);
+				if (radio_used_ssids[e_ssid])
+					continue;
+				slot_idx++;
+				radio_used_ssids[e_ssid] = true;
 				const e_sec = `zmesh_ext${slot_idx}_${sec_key}`;
 				const e_enc = (length(eb.key || '') >= 8 && eb.encryption != 'none') ?
 					      (eb.encryption || 'psk2') : 'none';
@@ -2394,7 +2670,7 @@ function apply_local_wireless(profile, node_ov, is_remote_push, skip_wifi_reload
 				uci.set('wireless', e_sec, 'device', r.section);
 				uci.set('wireless', e_sec, 'network', 'lan');
 				uci.set('wireless', e_sec, 'mode', 'ap');
-				uci.set('wireless', e_sec, 'ssid', utf8_truncate(eb.ssid, 32));
+				uci.set('wireless', e_sec, 'ssid', e_ssid);
 				uci.set('wireless', e_sec, 'hidden', eb.hidden ? '1' : '0');
 				uci.set('wireless', e_sec, 'isolate', eb.isolate ? '1' : '0');
 				uci.set('wireless', e_sec, 'encryption', e_enc);
@@ -2415,6 +2691,8 @@ function apply_local_wireless(profile, node_ov, is_remote_push, skip_wifi_reload
 		    r.supports_wds && length(bh_ap_ssid) > 0 && length(bh_ap_key) >= 8 &&
 		    r.band == profile.backhaul_band && profile.backhaul_mode != 'wired') {
 			bh_ap_created = true;
+			bh_ap_created_on_radio = true;
+			radio_used_ssids[bh_ap_ssid] = true;
 			const bap = 'zmesh_bh_ap';
 			uci.set('wireless', bap, 'wifi-iface');
 			uci.set('wireless', bap, 'zmesh_managed', '1');
@@ -2432,7 +2710,9 @@ function apply_local_wireless(profile, node_ov, is_remote_push, skip_wifi_reload
 			uci.set('wireless', bap, 'key', bh_ap_key);
 		}
 
-		/* 4b. Standard EasyMesh 4-Addr bSTA (`zmesh_bsta`), 802.11s SAE, or 4-Addr WDS Backhaul */
+		/* 4b. Standard EasyMesh 4-Addr bSTA (`zmesh_bsta`), 802.11s SAE, or 4-Addr WDS Backhaul.
+		 * Issue #24: NEVER stack 802.11s `mesh0` alongside `zmesh_bh_ap` on the same 5G radio
+		 * or when wired backhaul (`wired_bh_active` / all-wired peers) is active. */
 		if (!bh_created && !is_5gh && r.band == profile.backhaul_band &&
 		    profile.backhaul_mode != 'wired' && !suppress_agent_wlbh &&
 		    (profile.arch_mode != 'zte_oem_1905' || use_em_bsta)) {
@@ -2463,7 +2743,8 @@ function apply_local_wireless(profile, node_ov, is_remote_push, skip_wifi_reload
 							uci.set('wireless', m_sec, 'sae_pwe', '2');
 					}
 				}
-			} else if (r.supports_80211s && length(profile.mesh_key) >= 8) {
+			} else if (!should_suppress_mesh0(profile, r, bh_ap_created_on_radio, use_em_bsta, suppress_agent_wlbh) &&
+				   r.supports_80211s && length(profile.mesh_key) >= 8) {
 				bh_created = true;
 				state.active_wireless_bh_proto = '80211s';
 				const m_sec = 'zmesh_bh';
@@ -2479,7 +2760,8 @@ function apply_local_wireless(profile, node_ov, is_remote_push, skip_wifi_reload
 				uci.set('wireless', m_sec, 'key', profile.mesh_key);
 				uci.set('wireless', m_sec, 'mesh_fwding', use_bat ? '0' : '1');
 				uci.set('wireless', m_sec, 'mesh_rssi_threshold', '' + profile.mesh_rssi_threshold);
-			} else if (!r.supports_80211s && r.supports_wds && state.role == 'agent') {
+			} else if (!should_suppress_mesh0(profile, r, bh_ap_created_on_radio, use_em_bsta, suppress_agent_wlbh) &&
+				   !r.supports_80211s && r.supports_wds && state.role == 'agent') {
 				bh_created = true;
 				state.active_wireless_bh_proto = 'wds';
 				const bh_5g = (!profile.smart_connect && r.band == '5g');
@@ -2507,10 +2789,27 @@ function apply_local_wireless(profile, node_ov, is_remote_push, skip_wifi_reload
 		}
 	}
 
+	if (!bh_created) {
+		if (bh_ap_created)
+			state.active_wireless_bh_proto = 'multi_ap_bh_ap';
+		teardown_stale_mesh0_netdev();
+	}
+
+	const after_vaps = snap_vap_topology(uci);
+	const vap_topo_changed = detect_vap_topology_change(before_vaps, after_vaps);
+
 	uci.commit('wireless');
+	system('sync >/dev/null 2>&1');
 	state.last_wireless_sig = sig;
-	if (!skip_wifi_reload)
-		system('/sbin/wifi reload >/dev/null 2>&1 &');
+	if (!skip_wifi_reload) {
+		if (vap_topo_changed) {
+			system('logger -t zte-meshd "VAP topology changed; running sync + serialized wifi down/sleep 2/up" >/dev/null 2>&1');
+			system('(trap \'/bin/lock -u /var/lock/zmesh-wifi.lock 2>/dev/null || true\' EXIT; /bin/lock /var/lock/zmesh-wifi.lock 2>/dev/null || true; /sbin/wifi down; sleep 2; /sbin/wifi up) >/dev/null 2>&1 &');
+		} else {
+			system('(trap \'/bin/lock -u /var/lock/zmesh-wifi.lock 2>/dev/null || true\' EXIT; /bin/lock /var/lock/zmesh-wifi.lock 2>/dev/null || true; /sbin/wifi reload) >/dev/null 2>&1 &');
+		}
+		schedule_5g_ap_health_check(radios, profile, node_ov, sig);
+	}
 	enforce_local_acl_kicks(profile);
 
 	if (is_remote_push && state.role == 'agent') {
@@ -2523,7 +2822,8 @@ function apply_local_wireless(profile, node_ov, is_remote_push, skip_wifi_reload
 				unlink(WIRELESS_PENDING_SENTINEL);
 				state.last_wireless_sig = '';
 				state.tx_status = 'rolled_back';
-				system('/sbin/wifi reload >/dev/null 2>&1 &');
+				system('sync >/dev/null 2>&1');
+				system('(trap \'/bin/lock -u /var/lock/zmesh-wifi.lock 2>/dev/null || true\' EXIT; /bin/lock /var/lock/zmesh-wifi.lock 2>/dev/null || true; /sbin/wifi down; sleep 2; /sbin/wifi up) >/dev/null 2>&1 &');
 			}
 		});
 	}
@@ -2565,8 +2865,9 @@ function persist_agent_profile_uci(uci, prof, clear_missing_ov) {
 		uci.foreach('zte_mesh', 'bss', (s) => push(old_bss, s['.name']));
 		for (let s in old_bss)
 			uci.delete('zte_mesh', s);
+		const deduped_bss = dedupe_extra_bss(prof.extra_bss, prof, null);
 		let idx = 0;
-		for (let eb in prof.extra_bss) {
+		for (let eb in deduped_bss) {
 			idx++;
 			if (idx > 4 || !length('' + (eb?.ssid ?? '')))
 				continue;
@@ -2782,7 +3083,7 @@ function apply_agent_network(bundle, ctrl_mac, rx_ifname) {
 	apply_local_wireless(state.cfg, state.cfg.overrides[state.node_id] || {}, false, true);
 	system('/etc/init.d/dnsmasq reload >/dev/null 2>&1');
 	system('/etc/init.d/odhcpd reload >/dev/null 2>&1');
-	system('(/etc/init.d/network reload; ifup lan; sleep 3; /sbin/wifi reload; /etc/init.d/dropbear reload) >/dev/null 2>&1 &');
+	system('(/etc/init.d/network reload; ifup lan; sleep 3; (trap \'/bin/lock -u /var/lock/zmesh-wifi.lock 2>/dev/null || true\' EXIT; /bin/lock /var/lock/zmesh-wifi.lock 2>/dev/null || true; /sbin/wifi down; sleep 2; /sbin/wifi up); /etc/init.d/dropbear reload) >/dev/null 2>&1 &');
 	system('/etc/init.d/firewall reload >/dev/null 2>&1 &');
 	npu_roam_flush('', '', true);
 	sync_transport_config({ pair_sec: 0, rebind: true });
@@ -2908,7 +3209,7 @@ function check_backhaul_loop_guard() {
 	const wired_changed = (should_block != prev_wired);
 	if (wired_changed && state.cfg.backhaul_mode == 'auto') {
 		state.mesh0_blocked = should_block;
-		apply_local_wireless(state.cfg, false);
+		apply_local_wireless(state.cfg, state.cfg.overrides[state.node_id], false);
 		npu_roam_flush('', '', true);
 		if (access('/sys/class/net/fttr0/device/fttr_flush_onu'))
 			writefile('/sys/class/net/fttr0/device/fttr_flush_onu', '255\n');
@@ -4738,6 +5039,17 @@ function assemble_topology_snapshot() {
 		return '';
 	};
 
+	const wired_cli_conflicts_ctrl_fdb = (cm, bh_port, is_wds) => {
+		const wfp = fdb_info.mac_to_port[cm] || '';
+		if (!length(wfp))
+			return false;
+		if (is_wds)
+			return !is_wireless_bridge_port(wfp);
+		if (length(bh_port) && bh_port != 'br-lan')
+			return wfp != bh_port;
+		return false;
+	};
+
 	const resolve_wired_port_speed = (mac_lc, rx_ifname) => {
 		let port = resolve_fdb_port_any(mac_lc);
 		if (!length(port) && length(rx_ifname) && rx_ifname != 'br-lan' && fdb_info.port_speed[rx_ifname])
@@ -4775,6 +5087,8 @@ function assemble_topology_snapshot() {
 
 	const port_node_count = {};
 	for (let n in nodes) {
+		let agent_bh_port = '';
+		let agent_is_wds = false;
 		if (n.role == 'agent') {
 			const pmac = lc('' + (n.br_mac || n.al_mac || ''));
 			const ps = resolve_wired_port_speed(pmac, n.rx_ifname || '');
@@ -4799,14 +5113,23 @@ function assemble_topology_snapshot() {
 				}
 				port_node_count[ps.port] = (port_node_count[ps.port] || 0) + 1;
 			}
+			agent_bh_port = n.backhaul_port || ps.port || '';
+			agent_is_wds = (n.backhaul_type == 'wds') ||
+				       (length(agent_bh_port) > 0 && is_wireless_bridge_port(agent_bh_port));
 		}
+		const kept_clis = [];
 		for (let c in (n.clients || [])) {
 			const cm = lc('' + (c.mac || ''));
 			const hm = lan_meta[cm];
 			if (hm?.ip && !c.ip) c.ip = hm.ip;
 			if (hm?.hostname && !c.hostname) c.hostname = hm.hostname;
 			if (!c.conn_type) c.conn_type = 'wifi';
+			if (n.role == 'agent' && c.conn_type == 'wired' &&
+			    wired_cli_conflicts_ctrl_fdb(cm, agent_bh_port, agent_is_wds))
+				continue;
+			push(kept_clis, c);
 		}
+		n.clients = kept_clis;
 	}
 
 	const objs = bus_list();
@@ -4985,11 +5308,8 @@ function assemble_topology_snapshot() {
 					for (let wc in tp_info.wired_clients) {
 						const cm = wc.mac;
 						if (seen_cli[cm] || is_mesh_infra_mac(cm)) continue;
-						/* PH-03d: Cross-verify FDB port when hosts_info omits parent_mac */
-						if (!wc.has_parent_mac && !is_wds_bh && length(ps.port)) {
-							const wfp = resolve_fdb_port_any(cm);
-							if (length(wfp) && wfp != ps.port) continue;
-						}
+						/* Always cross-verify controller exact FDB port even when TPDS stamps parent_mac */
+						if (wired_cli_conflicts_ctrl_fdb(cm, ps.port, is_wds_bh)) continue;
 						seen_cli[cm] = true;
 						const hm = lan_meta[cm] || {};
 						push(clis, {
@@ -5002,6 +5322,7 @@ function assemble_topology_snapshot() {
 					for (let ws in p.wired_stas) {
 						const cm = lc('' + (ws?.mac || ''));
 						if (!length(cm) || seen_cli[cm] || is_mesh_infra_mac(cm)) continue;
+						if (wired_cli_conflicts_ctrl_fdb(cm, ps.port, is_wds_bh)) continue;
 						seen_cli[cm] = true;
 						const hm = lan_meta[cm] || {};
 						push(clis, {
@@ -5650,7 +5971,7 @@ function cleanup_temp_easymesh_bsta() {
 		if (was_dis && length(radio_sec) > 0 && uci.get('wireless', radio_sec))
 			uci.set('wireless', radio_sec, 'disabled', '1');
 		uci.commit('wireless');
-		system('/sbin/wifi reload >/dev/null 2>&1 &');
+		exec_safe_wifi_apply(true, 'cleanup_temp_easymesh_bsta');
 	}
 }
 
@@ -5703,7 +6024,7 @@ function ensure_temp_easymesh_bsta_for_wps() {
 	uci.set('wireless', 'zmesh_bsta', 'multi_ap_profile', '2');
 	uci.set('wireless', 'zmesh_bsta', 'wps_pushbutton', '1');
 	uci.commit('wireless');
-	system('/sbin/wifi reload >/dev/null 2>&1 &');
+	exec_safe_wifi_apply(true, 'ensure_temp_easymesh_bsta');
 	return true;
 }
 
@@ -6475,7 +6796,7 @@ const ubus_methods = {
 					if (uci.load('wireless') && uci.get('wireless', 'zmesh_bsta')) {
 						uci.set('wireless', 'zmesh_bsta', 'bssid', tbss);
 						uci.commit('wireless');
-						system('/sbin/wifi reload >/dev/null 2>&1 &');
+						exec_safe_wifi_apply(false, 'slave_bh_steer');
 					}
 				}
 			} else if (ev == 'slave_cmd' && state.role == 'agent') {
@@ -6728,8 +7049,11 @@ const ubus_methods = {
 
 	sync_all: {
 		call: function() {
+			invalidate_status_cache(true);
 			detect_identity();
+			_identity_ts = mono_time();
 			load_config();
+			state.last_wireless_sig = '';
 			push_config_to_agents();
 			return { ok: true };
 		}
@@ -7456,6 +7780,7 @@ const ubus_methods = {
 			load_config();
 			if (req?.args?.meta_only)
 				return { ok: true };
+			state.last_wireless_sig = '';
 			if (req?.args?.radio_only) {
 				if (state.cfg.enabled) {
 					const target_nid = lc('' + (req.args?.node_id || ''));

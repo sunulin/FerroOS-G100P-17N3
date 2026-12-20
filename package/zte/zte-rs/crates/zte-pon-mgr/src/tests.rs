@@ -284,18 +284,15 @@ fn test_mac_normalization_and_migration() {
     );
     let ctx = td.ctx();
     let mut uci = UciStore::new(&ctx);
-    assert!(migrate_legacy_pon_mac(&ctx, &mut uci, "pon"));
-    assert!(uci.get("pon.main.pon_mac").is_some(), "custom PON MAC must survive migration");
-    let net = uci.load_package("network");
-    let pon_dev_sec = net
-        .sections
-        .iter()
-        .find(|s| s.stype == "device" && s.get_value("name").as_deref() == Some("pon"))
-        .expect("pon device section created");
-    assert_eq!(
-        pon_dev_sec.get_value("macaddr").as_deref(),
-        Some("02:AA:BB:CC:DD:EE")
-    );
+    assert!(migrate_legacy_pon_mac(&mut uci));
+    assert_eq!(uci.get("pon.main.macaddr").as_deref(), Some("02:AA:BB:CC:DD:EE"));
+    assert!(uci.get("pon.main.pon_mac").is_none());
+    assert_eq!(uci.load_package("network").sections.len(), 1);
+    assert!(uci.delete_opt("pon", "main", "macaddr") && uci.commit("pon"));
+    td.write("/etc/config/network", b"config device 'pon'\n option name 'pon'\n option macaddr '02:AA:BB:CC:DD:EE'\n");
+    let mut fresh = UciStore::new(&ctx);
+    assert!(!migrate_legacy_pon_mac(&mut fresh));
+    assert!(fresh.get("pon.main.macaddr").is_none());
 }
 
 #[test]
@@ -726,6 +723,35 @@ fn test_bind_wan_pppoe_conflicts_stdin_and_redaction() {
     assert_eq!(uci.get("network.zte_pon_br_100"), None);
     let br_ports = uci.get("network.@device[0].ports").unwrap_or_default();
     assert!(br_ports.contains("lan2"), "lan2 should be restored to br-lan: {br_ports}");
+}
+
+#[test]
+fn test_bind_iptv_headless_pure_ferro40_without_luci_menu() {
+    let td = TempDir::new("bind-iptv-pure40");
+    setup_base_router_uci(&td);
+    // Pure FerroOS 4.0: zte-iptv-runtime ships /usr/sbin/zte-iptv-ctl + /etc/init.d/zte-iptv
+    // with ZERO /usr/share/luci/menu.d/luci-app-zte-iptv.json!
+    td.write_exec("/usr/sbin/zte-iptv-ctl", "#!/bin/sh\nexit 0\n");
+    td.write_exec("/etc/init.d/zte-iptv", "#!/bin/sh /etc/rc.common\n");
+
+    let ctx = td.ctx();
+    let (rc, stdout, stderr) = dispatch(&ctx, &args(&["zte-pon-mgr", "bind-context"]), true);
+    assert_eq!(rc, 0, "stderr: {stderr}");
+    assert!(
+        stdout.contains("\"iptv_installed\":true"),
+        "pure 4.0 headless IPTV runtime must be detected: {stdout}"
+    );
+
+    let (rc, stdout, stderr) = dispatch(
+        &ctx,
+        &args(&["zte-pon-mgr", "bind-iptv", "role=unicast", "vid=43"]),
+        true,
+    );
+    assert_eq!(rc, 0, "stderr: {stderr}");
+    assert_eq!(
+        stdout.trim(),
+        r#"{"ok":true,"role":"unicast","wan_dev":"pon","vlan_id":"43","mcast_vlan":""}"#
+    );
 }
 
 #[test]

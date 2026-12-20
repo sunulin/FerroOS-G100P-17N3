@@ -17,6 +17,7 @@ pub mod hal;
 #[cfg(any(test, feature = "sim"))]
 pub mod mock_ont;
 pub mod omci;
+pub mod owner_lock;
 pub mod policy;
 pub mod regs;
 pub mod ux3326;
@@ -41,7 +42,7 @@ use crate::epon::EponMacHal;
 use crate::fabric::probe_chip;
 use crate::gpon::GponMacHal;
 use crate::hal::{OltError, PonFamily, PonMacHal, Result};
-use crate::omci::{decode_miniolt_rx_frame, encode_miniolt_tx_frame, OmciTransport};
+use crate::omci::{decode_miniolt_rx_frame, encode_miniolt_tx_frame, OmccProbe, OmciTransport};
 use crate::policy::{LinuxFttrSysfs, MonitoringPolicy, PolicyConfig};
 use crate::regs::{gpon as gpon_reg, top, xgpon as xgpon_reg};
 use crate::ux3326::{Ux3326Calibration, Ux3326Transceiver};
@@ -165,7 +166,95 @@ where
     }
 }
 
+/// Replies may arrive in any order. A frame flood, cancellation or a
+/// shared I/O failure must never be interpreted as a batch of silent ONUs.
+fn collect_probe_replies(
+    probes: &mut [OmccProbe],
+    deadline: Instant,
+    mut recv: impl FnMut(Instant, &mut [u8]) -> Result<usize>,
+    mut rearm: impl FnMut() -> Result<()>,
+) -> Result<()> {
+    let mut buf = [0u8; 2048];
+    let mut pending = probes.len();
+    let mut rearm_at = Instant::now() + Duration::from_millis(300);
+    for _ in 0..128 {
+        if pending == 0 || Instant::now() >= deadline {
+            return Ok(());
+        }
+        if Instant::now() >= rearm_at {
+            rearm()?;
+            rearm_at = Instant::now() + Duration::from_millis(300);
+        }
+        let until = deadline.min(rearm_at);
+        let n = match recv(until, &mut buf) {
+            Ok(n) => n,
+            Err(OltError::Timeout(_)) if until == deadline => return Ok(()),
+            Err(OltError::Timeout(_)) => continue,
+            Err(e) => return Err(e),
+        };
+        let Ok((id, payload)) = decode_miniolt_rx_frame(&buf[..n]) else {
+            continue;
+        };
+        // Our packet socket can also see outbound requests. Ignore echoes,
+        // late transactions, other ONU IDs and repeated replies.
+        if payload.len() < 3 || payload[2] & 0x20 == 0 {
+            continue;
+        }
+        if let Some(p) = probes.iter_mut().find(|p| {
+            p.onu_id == id && p.reply.is_none() && p.request.get(..2) == payload.get(..2)
+        }) {
+            p.reply = Some(payload);
+            pending -= 1;
+        }
+    }
+    Err(OltError::Protocol("探测期间管理报文过多，本轮不判离线".into()))
+}
+
 impl OmciTransport for LinuxOmciTransport {
+    fn exchange_probes(
+        &self,
+        family: PonFamily,
+        probes: &mut [OmccProbe],
+        timeout: Duration,
+    ) -> Result<()> {
+        if probes.is_empty() {
+            return Ok(());
+        }
+        let mut guard = self.sock.try_lock().map_err(|e| match e {
+            std::sync::TryLockError::WouldBlock => OltError::Protocol("管理通道正在使用".into()),
+            std::sync::TryLockError::Poisoned(_) => OltError::Io("OMCI 传输锁异常".into()),
+        })?;
+        let rearm = || match &self.bwmap_keeper {
+            Some(keeper) => keeper.rearm(),
+            None => Ok(()),
+        };
+        let send_until = Instant::now() + Duration::from_millis(150);
+        if guard.is_none() {
+            *guard = Some(MiniOltRawSocket::bind(&self.iface)?);
+        }
+        let sock = guard.as_ref().expect("socket initialized");
+        rearm()?;
+        for p in probes.iter() {
+            if self.cancel.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+                return Err(OltError::Io("管理通道探测已取消".into()));
+            }
+            if Instant::now() >= send_until {
+                return Err(OltError::Protocol("探测发送超时，本轮不判离线".into()));
+            }
+            let wire = encode_miniolt_tx_frame(family, p.onu_id, &p.request)?;
+            if sock.try_send_probe(&wire)? != wire.len() {
+                return Err(OltError::Io("管理通道探测发送不完整".into()));
+            }
+        }
+        // Shared deadline, independent from the configured provisioning timeout.
+        collect_probe_replies(
+            probes,
+            Instant::now() + timeout,
+            |until, buf| sock.recv_wire_deadline(buf, until, self.cancel),
+            rearm,
+        )
+    }
+
     fn exchange(&self, family: PonFamily, onu_id: u16, tx_omci: &[u8]) -> Result<Vec<u8>> {
         // Re-arm the downlink BWmap before every request: the hardware cycle counter expires
         // after at most 4095 frames (~512 ms), which otherwise starves the ONU's upstream OMCC
@@ -500,6 +589,16 @@ fn run_one_shot_laser_off(
     0
 }
 
+/// Acquire the canonical `/var/lock/ferro-olt-owner.lock` single-owner mutex before
+/// `zwrt-olt serve` touches `/dev/peripheral`, I2C, or kernel `fttr_ctrl`.
+///
+/// Rejects concurrent startup when `zte-fttrd` or `zte-miniolt` owns the lock,
+/// when a competing stack is enabled in UCI or holds a legacy lock, or on `g100p-17n6`.
+pub fn acquire_serve_owner_lock(root: Option<&Path>) -> Result<owner_lock::OltOwnerGuard> {
+    owner_lock::acquire_zwrt_olt_ownership_with_root(root, std::process::id(), true)
+        .map_err(|e| OltError::SafetyInterlock(e.to_string()))
+}
+
 /// 按严格安全联锁顺序准备 `serve` 守护对象：
 /// 1. 先向 `fttr_ctrl` 写 `"enable=1\n"`（内核配置 PON SerDes 并注册 `/dev/peripheral`，
 ///    但严格保持 `tx_disable=1` / `laser_allowed=0` 关光态，绝不提前伪造 `laser_allowed=true`）；
@@ -623,6 +722,43 @@ fn supervised_laser(marker: Option<&str>, status: &Path, owner: &Path) -> bool {
         .find_map(|line| line.strip_prefix("PPid:")?.trim().parse::<u32>().ok());
     let supervisor = owner.lines().next().and_then(|pid| pid.parse::<u32>().ok());
     matches!(parent, Some(pid) if pid > 1 && Some(pid) == supervisor)
+}
+
+/// In-process zero-fork passive FTTR OLT status JSON collector for `ferro-apid`.
+///
+/// Mirrors `zwrt-olt status` (passive filesystem-only calibration + I2C/SPI read-only probe;
+/// never scans MTD flash, never takes the serve owner lock, and never alters laser state).
+pub fn status_json() -> Option<String> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let linux_bus = Arc::new(LinuxSpiBus::open_default());
+    let bus: Arc<dyn Zx279201Bus> = linux_bus.clone();
+    let bwmap_keeper = gpon::BwmapKeeper::new();
+    let hal = build_hal(bus.clone(), PonFamily::Gpon, Some(bwmap_keeper.clone())).ok()?;
+    let policy = MonitoringPolicy::new(PolicyConfig::transparent(), Box::new(LinuxFttrSysfs::default()));
+    let mut engine = OltEngine::new(
+        0,
+        hal,
+        Box::new(
+            LinuxOmciTransport::new("mini-olt")
+                .with_cancel_flag(&SERVE_STOP_FLAG)
+                .with_bwmap_keeper(bwmap_keeper.clone()),
+        ),
+        policy,
+    )
+    .with_spi_bus(bus.clone())
+    .with_bwmap_keeper(bwmap_keeper);
+
+    let cal = Ux3326Calibration::load_from_filesystem_only();
+    if let Some(i2c) = LinuxUx3326I2c::discover() {
+        let xcvr = Ux3326Transceiver::new(Arc::new(i2c), cal).with_fttr_sysfs(
+            linux_bus.fttr_ctrl_path().map(Path::to_path_buf),
+            linux_bus.fttr_status_path().map(Path::to_path_buf),
+        );
+        engine = engine.with_ux3326(xcvr, Some(bus));
+    }
+    engine.execute_cli(&["status"]).ok()
 }
 
 /// 按需 CLI 主入口（0 常驻后台线程，既可供独立 `zwrt-olt` 调用也可复用为 `zte-core` 多调用子命令）。
@@ -754,12 +890,27 @@ pub fn run_cli(args: &[String]) -> i32 {
     }
 
     if matches!(sub_args.first().copied(), Some("reg-poke" | "reg_poke")) {
+        if let Err(e) = owner_lock::assert_no_competing_owner_with_root(
+            owner_lock::env_sysroot().as_deref(),
+            owner_lock::OltControllerStack::ZwrtOlt,
+        ) {
+            eprintln!("{}", format_olt_error_zh(&OltError::SafetyInterlock(e.to_string())));
+            return 1;
+        }
         return run_reg_poke(bus.as_ref(), &sub_args[1..]);
     }
 
     let gem_list_path = match fttr_sysfs {
         Some(ref dir) => PathBuf::from(dir).join("fttr_gem_list"),
-        None => PathBuf::from(DEFAULT_FTTR_GEM_LIST_PATH),
+        None => {
+            let current = PathBuf::from(DEFAULT_FTTR_GEM_LIST_PATH);
+            if current.exists() {
+                current
+            } else {
+                let legacy = PathBuf::from("/sys/class/net/fttr0/fttr_gem_list");
+                if legacy.exists() { legacy } else { current }
+            }
+        }
     };
 
     if matches!(
@@ -806,6 +957,22 @@ pub fn run_cli(args: &[String]) -> i32 {
             }
         };
     }
+
+    // Single-owner OLT mutex (P0-07): acquire `/var/lock/ferro-olt-owner.lock` BEFORE touching
+    // I2C, MTD calibration, SPI, or `fttr_ctrl`. Declared before `engine` / `LaserSafetyGuard`
+    // so RAII Drop ALWAYS shuts down the laser first and releases the lock second.
+    let _serve_owner_guard = if let CliCommand::Serve(ref opts) = parsed_cmd {
+        match acquire_serve_owner_lock(owner_lock::env_sysroot().as_deref()) {
+            Ok(g) => Some(g),
+            Err(e) => {
+                daemon::write_serve_fault_file(&opts.state_file, &format_olt_error_zh(&e));
+                eprintln!("{}", format_olt_error_zh(&e));
+                return 1;
+            }
+        }
+    } else {
+        None
+    };
 
     let bwmap_keeper = gpon::BwmapKeeper::new();
     let hal = match build_hal(bus.clone(), family, Some(bwmap_keeper.clone())) {
@@ -1844,5 +2011,62 @@ mod integration_tests {
         assert_eq!(run_reg_poke(&bus, &["0x03004a"]), 2);
         assert_eq!(run_reg_poke(&bus, &["0x03004a", "not-hex"]), 2);
         assert_eq!(run_reg_poke(&bus, &["0x02000000", "0x1"]), 2);
+    }
+
+    #[test]
+    fn p007_serve_owner_lock_blocks_fttrd_and_drops_after_laser_guard() {
+        use crate::acquire_serve_owner_lock;
+        use crate::owner_lock::{OltControllerStack, OLT_OWNER_LOCK_PATH};
+
+        let root = std::env::temp_dir().join(format!(
+            "zwrt_olt_serve_mutex_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("var/lock")).unwrap();
+        let lock_file = root.join(OLT_OWNER_LOCK_PATH.trim_start_matches('/'));
+        let live_pid = std::process::id();
+
+        // 1. Live `zte-fttrd` holding `/var/lock/ferro-olt-owner.lock` MUST block `zwrt-olt serve`!
+        fs::write(
+            &lock_file,
+            format!(
+                "owner=zte-fttrd\npid={live_pid}\nperipheral=/dev/peripheral\nacquired_at=1\n"
+            ),
+        )
+        .unwrap();
+        let err = acquire_serve_owner_lock(Some(&root)).unwrap_err();
+        assert!(matches!(err, OltError::SafetyInterlock(ref m) if m.contains("zte-fttrd")));
+
+        // 2. Clear competing lock and verify drop order: LaserSafetyGuard forces tx_disable=1
+        //    BEFORE OltOwnerGuard releases `/var/lock/ferro-olt-owner.lock`.
+        fs::remove_file(&lock_file).unwrap();
+        let ctrl = root.join("fttr_ctrl");
+        let status = root.join("fttr_status");
+        fs::write(&ctrl, "tx_disable=1\n").unwrap();
+        fs::write(&status, "tx_disable=1\nlaser_allowed=0\nfttr_ctrl_active=1\n").unwrap();
+        let bus = Arc::new(InMemoryBus::new_zx279201());
+        {
+            let owner_guard = acquire_serve_owner_lock(Some(&root))
+                .expect("zwrt-olt must acquire free single-owner lock");
+            assert_eq!(owner_guard.record().owner, OltControllerStack::ZwrtOlt);
+            assert!(lock_file.exists());
+            let laser_guard = arm_serve_safety_guard(
+                bus.clone(),
+                0,
+                Some(ctrl.clone()),
+                Some(status.clone()),
+                None,
+            )
+            .expect("laser safety guard must arm under active owner lock");
+            drop(laser_guard);
+            // Lock is still held immediately after laser shutdown completes
+            assert!(lock_file.exists());
+            assert_eq!(fs::read_to_string(&ctrl).unwrap(), "disable=1\n");
+            drop(owner_guard);
+        }
+        assert!(!lock_file.exists(), "owner lock must be released after laser shutdown");
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
