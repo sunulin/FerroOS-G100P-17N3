@@ -74,7 +74,7 @@ FerroOS-custom-patches/
 
 ### 核心机制
 
-必须 **Fork 上游仓库**，而不是把补丁包单独传成新仓库。Fork 保留父子关系，才能跟随上游；独立仓库做不到。
+正式生成库为 **`sunulin/FerroOS-G100P-17N3`**（独立仓库，已从旧 fork 复制完整 git 历史）。它虽不是 GitHub 意义上的 Fork，但已配置 `upstream` remote 指向 `Heroicus/ZWRT-G100S-17N3`，`sync-upstream.sh` 通过 `git fetch upstream && merge` 同样能跟随上游更新，效果与 Fork 一致。固件只在这个库编译，不涉及 HG5585F-CU 等其他仓库。
 
 | 环节 | 做法 | 是否自动 |
 |---|---|---|
@@ -87,10 +87,11 @@ FerroOS-custom-patches/
 ### 一次性搭建
 
 ```bash
-# 1. GitHub 网页 fork https://github.com/Heroicus/ZWRT-G100S-17N3 到你的账号
-# 2. clone 你的 fork
-git clone https://github.com/<你的账号>/ZWRT-G100S-17N3.git
-cd ZWRT-G100S-17N3
+# 1. clone 正式生成库
+git clone https://github.com/sunulin/FerroOS-G100P-17N3.git
+cd FerroOS-G100P-17N3
+# 2. 确认 upstream 已指向上游（新库已预配置）
+git remote add upstream https://github.com/Heroicus/ZWRT-G100S-17N3.git 2>/dev/null || true
 
 # 3. 一键完成：配置 upstream + 拷贝补丁/workflow + 提交 + 推送
 #    前提：本机 GitHub 已认证（gh login 或 git credential 已配置）
