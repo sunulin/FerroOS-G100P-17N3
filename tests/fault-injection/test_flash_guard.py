@@ -29,10 +29,12 @@ class FlashGuard(unittest.TestCase):
             for ident, model, ok, writable in (
                     ("ef,aa,22", "", True, True),
                     ("EF,AA,22,00,00", "W25N02GV", True, True),
+                    ("01,25,01,25,00,00,00,00", MODEL, True, False),
                     ("01,25,01,25,00,00,00", MODEL, True, False),
                     ("01,25,01,25", MODEL, True, False),
                     ("01,25", MODEL, False, False),
                     ("01,25,01,25", "S35ML02G300", False, False),
+                    ("01,25,01,25,00,00,00,00", "S35ML02G300", False, False),
                     ("ef,aa,220", "", False, False),
                     ("c9,22", MODEL, False, False)):
                 (Path(tmp) / "flashid").write_text("flashid: " + ident + "\n")
