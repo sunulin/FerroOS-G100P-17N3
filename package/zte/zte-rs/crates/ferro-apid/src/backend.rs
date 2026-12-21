@@ -2403,7 +2403,7 @@ extern "C" fn cli_signal_handler(_sig: std::os::raw::c_int) {
 
 fn print_cli_usage() {
     let _ = io::stdout().write_all(
-        b"ferro-apid 4.0.3 (FerroOS deterministic control-plane API daemon)\n\
+        b"ferro-apid 4.0.4 (FerroOS deterministic control-plane API daemon)\n\
 Usage:\n\
   ferro-apid [--socket <path>] [--listen-http <addr>] [--www-root <dir>]\n\
              [--sysroot <dir>] [--tx-state-dir <dir>] [--tx-config <path>]\n\
@@ -2427,7 +2427,7 @@ pub fn run_cli(args: &[String]) -> i32 {
             }
             "-V" | "--version" => {
                 let _ = io::stdout().write_all(
-                    b"ferro-apid 4.0.3 (FerroOS deterministic control-plane API daemon)\n",
+                    b"ferro-apid 4.0.4 (FerroOS deterministic control-plane API daemon)\n",
                 );
                 return 0;
             }

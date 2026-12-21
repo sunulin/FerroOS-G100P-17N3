@@ -26,7 +26,7 @@ use zwrt_flight::{sample_unattended_o1, BlackboxEngine, UnattendedPaths};
 use zwrt_txcfg::write_file_atomic;
 
 use crate::auth::{
-    has_forbidden_query_token, validate_same_origin, AuthConfig, AuthEngine, AuthError,
+    has_forbidden_query_token, validate_same_origin_with_proxy, AuthConfig, AuthEngine, AuthError,
     CSRF_HEADER_NAME,
 };
 use crate::backend::{
@@ -737,6 +737,32 @@ fn run_unattended_blackbox_loop(shared: Arc<SharedState>) {
     }
 }
 
+fn is_trusted_proxy_ipv4(ip: Ipv4Addr) -> bool {
+    let [a, b, _, _] = ip.octets();
+    a == 127
+        || a == 10
+        || (a == 172 && (16..=31).contains(&b))
+        || (a == 192 && b == 168)
+        || (a == 100 && (64..=127).contains(&b))
+}
+
+fn is_trusted_proxy_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_trusted_proxy_ipv4(v4),
+        IpAddr::V6(v6) => {
+            if v6.is_loopback() {
+                return true;
+            }
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_trusted_proxy_ipv4(v4);
+            }
+            let seg0 = v6.segments()[0];
+            // fc00::/7 (ULA) or fe80::/10 (link-local)
+            (seg0 & 0xfe00) == 0xfc00 || (seg0 & 0xffc0) == 0xfe80
+        }
+    }
+}
+
 enum ConnStream {
     Uds(UnixStream),
     Tcp(TcpStream),
@@ -745,6 +771,16 @@ enum ConnStream {
 impl ConnStream {
     fn is_direct_tcp(&self) -> bool {
         matches!(self, Self::Tcp(_))
+    }
+
+    fn is_trusted_proxy_peer(&self) -> bool {
+        match self {
+            Self::Uds(_) => true,
+            Self::Tcp(s) => s
+                .peer_addr()
+                .map(|a| is_trusted_proxy_ip(a.ip()))
+                .unwrap_or(false),
+        }
     }
 
     fn set_nonblocking(&self, nb: bool) -> io::Result<()> {
@@ -1278,9 +1314,21 @@ fn handle_connection(mut stream: ConnStream, shared: &Arc<SharedState>) {
         Err(ReadHttpError::Io(_)) => return,
     };
 
+    let trusted_proxy_peer = stream.is_trusted_proxy_peer();
+    let trusted_forwarded_host = if trusted_proxy_peer {
+        req.header("x-forwarded-host")
+            .and_then(|v| v.split(',').next())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    } else {
+        None
+    };
+
     if stream.is_direct_tcp() {
-        // Security Red Line #1: direct TCP peers MUST NEVER spoof reverse-proxy headers;
-        // only local UDS connections reverse-proxied by uhttpd may supply X-Forwarded-*.
+        // Security Red Line #1: direct TCP peers MUST NEVER spoof reverse-proxy headers
+        // (especially X-Forwarded-Proto -> Secure cookie or X-Forwarded-For / X-Real-IP).
+        // Trusted local/LAN proxy X-Forwarded-Host is captured separately above for
+        // same-origin validation only and never alters `forwarded_https` or `Host`.
         req.headers.remove("x-forwarded-for");
         req.headers.remove("x-forwarded-proto");
         req.headers.remove("x-forwarded-host");
@@ -1323,7 +1371,13 @@ fn handle_connection(mut stream: ConnStream, shared: &Arc<SharedState>) {
         return;
     }
 
-    let resp = dispatch_rest(&req, &req_id, shared);
+    let resp = dispatch_rest(
+        &req,
+        &req_id,
+        shared,
+        trusted_forwarded_host.as_deref(),
+        trusted_proxy_peer,
+    );
     let _ = if req.method == "HEAD" {
         resp.write_head_to(&mut stream)
     } else {
@@ -1468,7 +1522,13 @@ fn probe_pon_ready(sysroot: Option<&Path>) -> Option<bool> {
     probe_netdev_ready(sysroot, "pon")
 }
 
-fn dispatch_rest(req: &HttpRequest, req_id: &str, shared: &Arc<SharedState>) -> HttpResponse {
+fn dispatch_rest(
+    req: &HttpRequest,
+    req_id: &str,
+    shared: &Arc<SharedState>,
+    trusted_forwarded_host: Option<&str>,
+    allow_proxy_host: bool,
+) -> HttpResponse {
     let now_sec = realtime_sec();
     let now_ms = monotonic_ms();
     let forwarded_https = req.is_forwarded_https();
@@ -1492,11 +1552,14 @@ fn dispatch_rest(req: &HttpRequest, req_id: &str, shared: &Arc<SharedState>) -> 
 
     // 2. Authentication endpoints
     if req.method == "POST" && req.path == "/api/auth/login" {
-        if let Err(err) = validate_same_origin(
+        if let Err(err) = validate_same_origin_with_proxy(
             req.effective_host(),
+            trusted_forwarded_host,
             expected_https,
             req.header("origin"),
             req.header("referer"),
+            req.header("sec-fetch-site"),
+            allow_proxy_host,
             false,
         ) {
             return HttpResponse::error_json_reason(
@@ -1573,16 +1636,19 @@ fn dispatch_rest(req: &HttpRequest, req_id: &str, shared: &Arc<SharedState>) -> 
         shared.auth.validate_cookie(req.header("cookie"), now_sec).ok()
     };
 
-    // 4. Enforce exact-scheme Origin/Host + CSRF + replay-mode read-only guard on all mutating methods
+    // 4. Enforce reverse-proxy-aware Origin/Host + CSRF + replay-mode read-only guard on all mutating methods
     let is_mutating = matches!(req.method.as_str(), "POST" | "PUT" | "PATCH" | "DELETE");
     if is_mutating {
         if let Some(ref session) = session_opt {
-            if let Err(err) = shared.auth.validate_write_guard(
+            if let Err(err) = shared.auth.validate_write_guard_with_proxy(
                 session,
                 req.effective_host(),
+                trusted_forwarded_host,
                 expected_https,
                 req.header("origin"),
                 req.header("referer"),
+                req.header("sec-fetch-site"),
+                allow_proxy_host,
                 req.header(CSRF_HEADER_NAME),
                 req.header("x-ferro-view-mode"),
             ) {
@@ -2686,6 +2752,194 @@ mod tests {
         assert!(saw_overview, "TCP SSE must push bootstrap overview.delta");
 
         handle.stop();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tcp_remote_https_reverse_proxy_ddnsto_login_write_and_csrf_guards() {
+        // Verify trusted proxy IP classification (loopback, RFC1918, CGNAT/Tailscale, ULA/link-local, IPv4-mapped IPv6 vs public)
+        assert!(is_trusted_proxy_ip(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))));
+        assert!(is_trusted_proxy_ip(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5))));
+        assert!(is_trusted_proxy_ip(IpAddr::V4(Ipv4Addr::new(172, 16, 1, 2))));
+        assert!(is_trusted_proxy_ip(IpAddr::V4(Ipv4Addr::new(192, 168, 10, 8))));
+        assert!(is_trusted_proxy_ip(IpAddr::V4(Ipv4Addr::new(100, 100, 1, 1))));
+        assert!(is_trusted_proxy_ip(IpAddr::V6(Ipv6Addr::LOCALHOST)));
+        assert!(is_trusted_proxy_ip(IpAddr::V6("::ffff:127.0.0.1".parse().unwrap())));
+        assert!(is_trusted_proxy_ip(IpAddr::V6("::ffff:192.168.10.2".parse().unwrap())));
+        assert!(is_trusted_proxy_ip(IpAddr::V6("fd00::1".parse().unwrap())));
+        assert!(is_trusted_proxy_ip(IpAddr::V6("fe80::1".parse().unwrap())));
+        assert!(!is_trusted_proxy_ip(IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8))));
+        assert!(!is_trusted_proxy_ip(IpAddr::V4(Ipv4Addr::new(172, 32, 0, 1))));
+        assert!(!is_trusted_proxy_ip(IpAddr::V4(Ipv4Addr::new(100, 128, 0, 1))));
+        assert!(!is_trusted_proxy_ip(IpAddr::V6("::ffff:1.1.1.1".parse().unwrap())));
+        assert!(!is_trusted_proxy_ip(IpAddr::V6("240e:3b0::1".parse().unwrap())));
+
+        let dir = PathBuf::from(format!("/tmp/fa4_tcp_proxy_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let sys = dir.join("sys");
+        fs::create_dir_all(sys.join("proc/device-tree")).unwrap();
+        fs::create_dir_all(sys.join("proc/sys/kernel/random")).unwrap();
+        fs::write(sys.join("proc/device-tree/compatible"), b"zte,g100s-17n3\0").unwrap();
+        fs::write(sys.join("proc/sys/kernel/random/boot_id"), "boot-proxy-test\n").unwrap();
+
+        let mut auth = AuthConfig::for_test_only("root", "ProxyPass2026!");
+        auth.secure_cookie = false; // Native HTTP :80 (`--allow-http`) behind HTTPS reverse proxy
+
+        let cfg = ApidConfig {
+            socket_path: dir.join("apid.sock"),
+            listen_http: Some("127.0.0.1:0".to_string()),
+            www_root: dir.join("www"),
+            sysroot: Some(sys),
+            auth,
+            blackbox_interval_ms: 100,
+            ..ApidConfig::default()
+        };
+        let handle = ApidServer::start(cfg).expect("start server");
+        let tcp_addr = handle.tcp_local_addr().expect("tcp addr");
+
+        let send_tcp = |raw_req: &str| -> String {
+            let mut s = TcpStream::connect(tcp_addr).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            s.write_all(raw_req.as_bytes()).unwrap();
+            let mut resp = String::new();
+            let _ = s.read_to_string(&mut resp);
+            resp
+        };
+        let extract_cookie_and_csrf = |resp: &str| -> (String, String) {
+            let cookie = resp
+                .lines()
+                .find(|l| l.to_ascii_lowercase().starts_with("set-cookie:"))
+                .expect("Set-Cookie")
+                .split_once(':')
+                .unwrap()
+                .1
+                .trim()
+                .split(';')
+                .next()
+                .unwrap()
+                .trim()
+                .to_string();
+            let csrf = extract_json_string(resp, "csrf_token").expect("csrf_token");
+            (cookie, csrf)
+        };
+
+        let login_body = r#"{"username":"root","password":"ProxyPass2026!"}"#;
+        let freeze_body = r#"{"reason":"proxy_write_test"}"#;
+
+        // Scenario 1a: HTTPS reverse proxy preserving Host on standard :443
+        let r1a = send_tcp(&format!(
+            "POST /api/auth/login HTTP/1.1\r\nHost: router.example.com\r\nOrigin: https://router.example.com\r\nContent-Length: {}\r\n\r\n{}",
+            login_body.len(),
+            login_body
+        ));
+        assert!(r1a.starts_with("HTTP/1.1 200 OK"), "{r1a}");
+        let (c1a, csrf1a) = extract_cookie_and_csrf(&r1a);
+        let w1a = send_tcp(&format!(
+            "POST /api/blackbox/freeze HTTP/1.1\r\nHost: router.example.com\r\nOrigin: https://router.example.com\r\nCookie: {c1a}\r\nX-Ferro-CSRF: {csrf1a}\r\nContent-Length: {}\r\n\r\n{}",
+            freeze_body.len(),
+            freeze_body
+        ));
+        assert!(w1a.starts_with("HTTP/1.1 200 OK"), "{w1a}");
+
+        // Scenario 1b: HTTPS reverse proxy on non-standard :8443 stripping port from Host
+        let r1b = send_tcp(&format!(
+            "POST /api/auth/login HTTP/1.1\r\nHost: router.example.com\r\nOrigin: https://router.example.com:8443\r\nContent-Length: {}\r\n\r\n{}",
+            login_body.len(),
+            login_body
+        ));
+        assert!(r1b.starts_with("HTTP/1.1 200 OK"), "{r1b}");
+        let (c1b, csrf1b) = extract_cookie_and_csrf(&r1b);
+        let w1b = send_tcp(&format!(
+            "POST /api/blackbox/freeze HTTP/1.1\r\nHost: router.example.com\r\nOrigin: https://router.example.com:8443\r\nCookie: {c1b}\r\nX-Ferro-CSRF: {csrf1b}\r\nContent-Length: {}\r\n\r\n{}",
+            freeze_body.len(),
+            freeze_body
+        ));
+        assert!(w1b.starts_with("HTTP/1.1 200 OK"), "{w1b}");
+
+        // Scenario 2: DDNSTO / Nginx rewriting Host to 127.0.0.1 WITH X-Forwarded-Host
+        let r2 = send_tcp(&format!(
+            "POST /api/auth/login HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Forwarded-Host: home-rtr.kooldns.cn\r\nOrigin: https://home-rtr.kooldns.cn\r\nContent-Length: {}\r\n\r\n{}",
+            login_body.len(),
+            login_body
+        ));
+        assert!(r2.starts_with("HTTP/1.1 200 OK"), "{r2}");
+        let (c2, csrf2) = extract_cookie_and_csrf(&r2);
+        let w2 = send_tcp(&format!(
+            "POST /api/blackbox/freeze HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Forwarded-Host: home-rtr.kooldns.cn\r\nOrigin: https://home-rtr.kooldns.cn\r\nCookie: {c2}\r\nX-Ferro-CSRF: {csrf2}\r\nContent-Length: {}\r\n\r\n{}",
+            freeze_body.len(),
+            freeze_body
+        ));
+        assert!(w2.starts_with("HTTP/1.1 200 OK"), "{w2}");
+
+        // Scenario 3: DDNSTO / default Nginx rewriting Host to 127.0.0.1 WITHOUT X-Forwarded-Host,
+        // authenticated via browser-enforced `Sec-Fetch-Site: same-origin`
+        let r3 = send_tcp(&format!(
+            "POST /api/auth/login HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://my-ddnsto.kooldns.cn\r\nReferer: https://my-ddnsto.kooldns.cn/ferro/\r\nSec-Fetch-Site: same-origin\r\nContent-Length: {}\r\n\r\n{}",
+            login_body.len(),
+            login_body
+        ));
+        assert!(r3.starts_with("HTTP/1.1 200 OK"), "{r3}");
+        let (c3, csrf3) = extract_cookie_and_csrf(&r3);
+        let w3 = send_tcp(&format!(
+            "POST /api/blackbox/freeze HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://my-ddnsto.kooldns.cn\r\nReferer: https://my-ddnsto.kooldns.cn/ferro/\r\nSec-Fetch-Site: same-origin\r\nCookie: {c3}\r\nX-Ferro-CSRF: {csrf3}\r\nContent-Length: {}\r\n\r\n{}",
+            freeze_body.len(),
+            freeze_body
+        ));
+        assert!(w3.starts_with("HTTP/1.1 200 OK"), "{w3}");
+
+        // Scenario 4: True cross-site CSRF (evil.com with cross-site, same-site, or missing Sec-Fetch-Site) -> 403!
+        for hdrs in [
+            "Sec-Fetch-Site: cross-site\r\n",
+            "Sec-Fetch-Site: same-site\r\n",
+            "Sec-Fetch-Site: none\r\n",
+            "",
+        ] {
+            let csrf_login = send_tcp(&format!(
+                "POST /api/auth/login HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://evil.com\r\n{hdrs}Content-Length: {}\r\n\r\n{}",
+                login_body.len(),
+                login_body
+            ));
+            assert!(csrf_login.starts_with("HTTP/1.1 403"), "login csrf ({hdrs}): {csrf_login}");
+
+            let csrf_write = send_tcp(&format!(
+                "POST /api/blackbox/freeze HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://evil.com\r\n{hdrs}Cookie: {c3}\r\nX-Ferro-CSRF: {csrf3}\r\nContent-Length: {}\r\n\r\n{}",
+                freeze_body.len(),
+                freeze_body
+            ));
+            assert!(csrf_write.starts_with("HTTP/1.1 403"), "write csrf ({hdrs}): {csrf_write}");
+        }
+
+        handle.stop();
+
+        // Scenario 5: HTTPS-required server (`secure_cookie = true`) strictly rejects http:// downgrade
+        // EVEN when `Sec-Fetch-Site: same-origin` is supplied!
+        let cfg_https = ApidConfig {
+            socket_path: dir.join("apid_https.sock"),
+            listen_http: Some("127.0.0.1:0".to_string()),
+            www_root: dir.join("www"),
+            sysroot: Some(dir.join("sys")),
+            auth: AuthConfig::for_test_only("root", "ProxyPass2026!"),
+            blackbox_interval_ms: 100,
+            ..ApidConfig::default()
+        };
+        let handle_https = ApidServer::start(cfg_https).expect("start https-enforced server");
+        let https_addr = handle_https.tcp_local_addr().expect("tcp addr");
+        let mut s = TcpStream::connect(https_addr).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let downgrade_req = format!(
+            "POST /api/auth/login HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: http://127.0.0.1\r\nSec-Fetch-Site: same-origin\r\nContent-Length: {}\r\n\r\n{}",
+            login_body.len(),
+            login_body
+        );
+        s.write_all(downgrade_req.as_bytes()).unwrap();
+        let mut down_resp = String::new();
+        let _ = s.read_to_string(&mut down_resp);
+        assert!(
+            down_resp.starts_with("HTTP/1.1 403"),
+            "scheme downgrade must be rejected even with Sec-Fetch-Site: same-origin: {down_resp}"
+        );
+
+        handle_https.stop();
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -33,8 +33,9 @@ pub mod wireguard;
 
 pub use auth::{
     extract_cookie, has_forbidden_query_token, lookup_shadow_hash, parse_url_origin,
-    validate_same_origin, verify_stored_hash, AuthConfig, AuthEngine, AuthError,
-    CredentialSource, SessionRecord, CSRF_HEADER_NAME, DEFAULT_SHADOW_PATH, SESSION_COOKIE_NAME,
+    validate_same_origin, validate_same_origin_with_proxy, verify_stored_hash, AuthConfig,
+    AuthEngine, AuthError, CredentialSource, SessionRecord, CSRF_HEADER_NAME, DEFAULT_SHADOW_PATH,
+    SESSION_COOKIE_NAME,
 };
 pub use backend::run_cli;
 pub use crypto::{
@@ -403,6 +404,113 @@ mod tests {
                 false,
                 Some("http://192.168.100.1:443"),
                 None,
+                true
+            ),
+            Err(AuthError::OriginMismatch)
+        );
+
+        // TLS-terminating reverse proxy & DDNSTO Host-rewrite matrix (`validate_same_origin_with_proxy`):
+        // 1. HTTPS proxy preserving Host (:443 & non-standard :8443 stripped from Host)
+        assert!(validate_same_origin_with_proxy(
+            Some("rtr.example.com"),
+            None,
+            false,
+            Some("https://rtr.example.com"),
+            None,
+            None,
+            false,
+            true
+        )
+        .is_ok());
+        assert!(validate_same_origin_with_proxy(
+            Some("rtr.example.com"),
+            None,
+            false,
+            Some("https://rtr.example.com:8443"),
+            None,
+            None,
+            false,
+            true
+        )
+        .is_ok());
+        // 2. Trusted proxy rewriting Host -> 127.0.0.1 with X-Forwarded-Host
+        assert!(validate_same_origin_with_proxy(
+            Some("127.0.0.1"),
+            Some("my-rtr.kooldns.cn, 10.0.0.1"),
+            false,
+            Some("https://my-rtr.kooldns.cn"),
+            None,
+            None,
+            true,
+            true
+        )
+        .is_ok());
+        // Untrusted public peer (allow_proxy_host=false) MUST ignore X-Forwarded-Host
+        assert_eq!(
+            validate_same_origin_with_proxy(
+                Some("127.0.0.1"),
+                Some("my-rtr.kooldns.cn"),
+                false,
+                Some("https://my-rtr.kooldns.cn"),
+                None,
+                None,
+                false,
+                true
+            ),
+            Err(AuthError::OriginMismatch)
+        );
+        // 3. Trusted proxy rewriting Host -> 127.0.0.1 without X-Forwarded-Host + Sec-Fetch-Site: same-origin
+        assert!(validate_same_origin_with_proxy(
+            Some("127.0.0.1"),
+            None,
+            false,
+            Some("https://my-rtr.kooldns.cn"),
+            Some("https://my-rtr.kooldns.cn/ferro/"),
+            Some("same-origin"),
+            true,
+            true
+        )
+        .is_ok());
+        // Mismatched Referer origin breaks Iron Rule 3 fallback
+        assert_eq!(
+            validate_same_origin_with_proxy(
+                Some("127.0.0.1"),
+                None,
+                false,
+                Some("https://my-rtr.kooldns.cn"),
+                Some("https://evil.com/phish"),
+                Some("same-origin"),
+                true,
+                true
+            ),
+            Err(AuthError::OriginMismatch)
+        );
+        // 4. Cross-site / same-site / missing Sec-Fetch-Site strictly rejected
+        for sfs in [Some("cross-site"), Some("same-site"), Some("none"), None] {
+            assert_eq!(
+                validate_same_origin_with_proxy(
+                    Some("127.0.0.1"),
+                    None,
+                    false,
+                    Some("https://evil.com"),
+                    None,
+                    sfs,
+                    true,
+                    true
+                ),
+                Err(AuthError::OriginMismatch)
+            );
+        }
+        // 5. Scheme downgrade (expected_https=true + http://) strictly rejected even with Sec-Fetch-Site: same-origin
+        assert_eq!(
+            validate_same_origin_with_proxy(
+                Some("192.168.100.1"),
+                Some("192.168.100.1"),
+                true,
+                Some("http://192.168.100.1"),
+                Some("http://192.168.100.1/ferro/"),
+                Some("same-origin"),
+                true,
                 true
             ),
             Err(AuthError::OriginMismatch)
