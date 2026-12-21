@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
-//! Pure-Rust DDNSTO remote-control backend (`GET/POST /api/v2/security/ddnsto`,
-//! `GET /api/v2/security/ddnsto/logs`).
+//! Pure-Rust DDNSTO remote-control backend (`GET/POST /api/security/ddnsto`,
+//! `GET /api/security/ddnsto/logs`).
 //!
 //! Security & architecture invariants:
 //! - Strictly headless (talks directly to `/etc/config/ddnsto`, `/usr/sbin/ddnstod`,
@@ -540,6 +540,23 @@ fn write_atomic_0600(path: &Path, content: &str) -> Result<(), String> {
     })
 }
 
+fn ddnsto_service_action_cmds(action: &str) -> &'static [&'static str] {
+    match action {
+        "stop" => &["stop", "disable"],
+        "start" => &["enable", "start"],
+        "restart" => &["enable", "restart"],
+        _ => &[],
+    }
+}
+
+fn ddnsto_save_apply_cmds(enabled: bool, has_token: bool) -> &'static [&'static str] {
+    if !enabled || !has_token {
+        &["stop", "disable"]
+    } else {
+        &["enable", "restart"]
+    }
+}
+
 fn run_clean_status(bin: &str, args: &[&str]) -> Result<(), String> {
     let out = Command::new(bin)
         .args(args)
@@ -647,7 +664,7 @@ pub fn sanitize_ddnsto_log_line(line: &str, secrets: &[&str]) -> String {
     out_tokens.join(" ")
 }
 
-/// `GET /api/v2/security/ddnsto` — inspect live `ddnstod` installation, process status,
+/// `GET /api/security/ddnsto` — inspect live `ddnstod` installation, process status,
 /// cached `device_id`/`version`, and redacted `/etc/config/ddnsto` configuration.
 pub fn handle_security_ddnsto_get(
     sysroot: Option<&Path>,
@@ -680,7 +697,7 @@ pub fn handle_security_ddnsto_get(
     )
 }
 
-/// `POST /api/v2/security/ddnsto` — control service (`start`/`stop`/`restart`) or save
+/// `POST /api/security/ddnsto` — control service (`start`/`stop`/`restart`) or save
 /// whitelisted `/etc/config/ddnsto` options and apply live.
 pub fn handle_security_ddnsto_post(
     req: &HttpRequest,
@@ -733,8 +750,17 @@ pub fn handle_security_ddnsto_post(
                         request_id,
                     );
                 }
-                if let Err(e) = run_clean_status("/etc/init.d/ddnsto", &[action.as_str()]) {
-                    return HttpResponse::error_json(500, "SERVICE_CONTROL_ERROR", &e, request_id);
+                for &cmd in ddnsto_service_action_cmds(action.as_str()) {
+                    if matches!(cmd, "enable" | "disable") {
+                        let _ = run_clean_status("/etc/init.d/ddnsto", &[cmd]);
+                    } else if let Err(e) = run_clean_status("/etc/init.d/ddnsto", &[cmd]) {
+                        return HttpResponse::error_json(
+                            500,
+                            "SERVICE_CONTROL_ERROR",
+                            &e,
+                            request_id,
+                        );
+                    }
                 }
                 thread::sleep(Duration::from_millis(200));
                 true
@@ -1005,10 +1031,13 @@ pub fn handle_security_ddnsto_post(
         }
         let init = Path::new("/etc/init.d/ddnsto");
         if init.exists() {
-            if !new_cfg.enabled || !new_cfg.has_token {
-                let _ = run_clean_status("/etc/init.d/ddnsto", &["stop"]);
-            } else if let Err(e) = run_clean_status("/etc/init.d/ddnsto", &["restart"]) {
-                return HttpResponse::error_json(500, "SERVICE_CONTROL_ERROR", &e, request_id);
+            let cmds = ddnsto_save_apply_cmds(new_cfg.enabled, new_cfg.has_token);
+            for &cmd in cmds {
+                if !new_cfg.enabled || !new_cfg.has_token || matches!(cmd, "enable" | "disable") {
+                    let _ = run_clean_status("/etc/init.d/ddnsto", &[cmd]);
+                } else if let Err(e) = run_clean_status("/etc/init.d/ddnsto", &[cmd]) {
+                    return HttpResponse::error_json(500, "SERVICE_CONTROL_ERROR", &e, request_id);
+                }
             }
             thread::sleep(Duration::from_millis(200));
         }
@@ -1043,7 +1072,7 @@ pub fn handle_security_ddnsto_post(
     )
 }
 
-/// `GET /api/v2/security/ddnsto/logs` — return the last 60 `ddnsto`/`ddnstod` log lines
+/// `GET /api/security/ddnsto/logs` — return the last 60 `ddnsto`/`ddnstod` log lines
 /// with strict secret redaction (never exposes configured token or password).
 pub fn handle_security_ddnsto_logs(
     sysroot: Option<&Path>,
@@ -1112,8 +1141,8 @@ config ddnsto
     fn make_req(body: &str) -> HttpRequest {
         HttpRequest {
             method: "POST".to_string(),
-            target: "/api/v2/security/ddnsto".to_string(),
-            path: "/api/v2/security/ddnsto".to_string(),
+            target: "/api/security/ddnsto".to_string(),
+            path: "/api/security/ddnsto".to_string(),
             query: String::new(),
             headers: BTreeMap::new(),
             body: body.as_bytes().to_vec(),
@@ -1144,6 +1173,12 @@ config ddnsto
         assert_eq!(parse_ddnsto_device_id("device_id abc123def\n"), "abc123def");
         assert_eq!(parse_ddnsto_device_id("  onlyone  "), "onlyone");
         assert_eq!(parse_ddnsto_device_id("   "), "");
+        assert_eq!(ddnsto_service_action_cmds("stop"), &["stop", "disable"]);
+        assert_eq!(ddnsto_service_action_cmds("start"), &["enable", "start"]);
+        assert_eq!(ddnsto_service_action_cmds("restart"), &["enable", "restart"]);
+        assert_eq!(ddnsto_save_apply_cmds(false, true), &["stop", "disable"]);
+        assert_eq!(ddnsto_save_apply_cmds(true, false), &["stop", "disable"]);
+        assert_eq!(ddnsto_save_apply_cmds(true, true), &["enable", "restart"]);
 
         // 1. Initial GET reports installed, running PID 4321, device_id, version, default config.
         let g0 = handle_security_ddnsto_get(Some(&dir), &board);

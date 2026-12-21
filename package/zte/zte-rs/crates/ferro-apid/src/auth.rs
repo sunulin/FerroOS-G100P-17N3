@@ -260,6 +260,134 @@ pub fn parse_url_origin(url: &str) -> Option<(&'static str, String, u16)> {
     Some((scheme, host, port))
 }
 
+/// Check whether a raw `Host` / `X-Forwarded-Host` authority string carries an explicit `:port`.
+fn has_explicit_port(raw: &str) -> bool {
+    let s = raw.trim();
+    if let Some(after_open) = s.strip_prefix('[') {
+        after_open
+            .find(']')
+            .map(|close| after_open[close + 1..].starts_with(':'))
+            .unwrap_or(false)
+    } else {
+        s.rsplit_once(':')
+            .is_some_and(|(h, p)| !h.is_empty() && !h.contains(':') && !p.is_empty())
+    }
+}
+
+fn first_forwarded_host(raw: &str) -> Option<&str> {
+    raw.split(',')
+        .next()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+}
+
+fn host_matches_origin(
+    host_raw: &str,
+    expected_https: bool,
+    src_scheme: &str,
+    src_host: &str,
+    src_port: u16,
+) -> bool {
+    if expected_https {
+        if src_scheme != "https" {
+            return false;
+        }
+        return parse_host_port(host_raw, 443)
+            .is_some_and(|(h, p)| src_host == h && src_port == p);
+    }
+
+    match src_scheme {
+        "http" => parse_host_port(host_raw, 80)
+            .is_some_and(|(h, p)| src_host == h && src_port == p),
+        // TLS-terminating reverse proxy (Nginx / Caddy / Lucky / Cloudflare / FRP / DDNSTO)
+        // forwarding an HTTPS browser origin to FerroOS HTTP :80:
+        // require identical host, and accept matching HTTPS port OR port-stripped Host OR :80.
+        "https" => parse_host_port(host_raw, 443).is_some_and(|(h, p)| {
+            src_host == h && (src_port == p || !has_explicit_port(host_raw) || p == 80)
+        }),
+        _ => false,
+    }
+}
+
+/// Validate `Origin` (or `Referer` fallback) against expected `(scheme, host, port)` with
+/// strict anti-downgrade, TLS-terminating reverse-proxy support, and W3C `Sec-Fetch-Site`
+/// defense against CSRF when a trusted local/LAN proxy rewrites `Host` (e.g. DDNSTO / Nginx).
+///
+/// Security invariants:
+/// 1. **No scheme downgrade**: when `expected_https == true`, `src_scheme` MUST be `"https"`;
+///    any `http://` origin is unconditionally rejected even if `Sec-Fetch-Site: same-origin`.
+/// 2. **Exact HTTP port match / TLS-termination match**: when `expected_https == false`,
+///    `http://` origins require exact `(host, port)` match, while `https://` origins match
+///    `effective_host` (or trusted `forwarded_host`) on identical host with matching port or
+///    port-stripped `Host`.
+/// 3. **Trusted proxy Host-rewrite fallback**: only when `allow_proxy_host == true`, the
+///    browser sends W3C Forbidden Header `Sec-Fetch-Site: same-origin`, and (if `Referer` is
+///    present alongside `Origin`) `Referer` has the exact same origin as `Origin`.
+///    `cross-site` / `same-site` / `none` / absent `Sec-Fetch-Site` NEVER trigger this fallback.
+#[allow(clippy::too_many_arguments)]
+pub fn validate_same_origin_with_proxy(
+    effective_host: Option<&str>,
+    forwarded_host: Option<&str>,
+    expected_https: bool,
+    origin: Option<&str>,
+    referer: Option<&str>,
+    sec_fetch_site: Option<&str>,
+    allow_proxy_host: bool,
+    require_origin_header: bool,
+) -> Result<(), AuthError> {
+    let source = origin.or(referer);
+    let Some(src_url) = source else {
+        return if require_origin_header {
+            Err(AuthError::OriginMismatch)
+        } else {
+            Ok(())
+        };
+    };
+
+    let Some((src_scheme, src_host, src_port)) = parse_url_origin(src_url) else {
+        return Err(AuthError::OriginMismatch);
+    };
+
+    // Iron Rule 1: unconditional anti-downgrade guard when HTTPS is required
+    if expected_https && src_scheme != "https" {
+        return Err(AuthError::OriginMismatch);
+    }
+
+    // Iron Rule 2: match against Host (and trusted X-Forwarded-Host when allowed)
+    if let Some(host_raw) = effective_host.filter(|h| !h.trim().is_empty()) {
+        if host_matches_origin(host_raw, expected_https, src_scheme, &src_host, src_port) {
+            return Ok(());
+        }
+    }
+    if allow_proxy_host {
+        if let Some(fh) = forwarded_host.and_then(first_forwarded_host) {
+            if host_matches_origin(fh, expected_https, src_scheme, &src_host, src_port) {
+                return Ok(());
+            }
+        }
+
+        // Iron Rule 3: trusted local/LAN reverse proxy that rewrote Host (e.g. to 127.0.0.1)
+        // without X-Forwarded-Host, verified via browser-enforced `Sec-Fetch-Site: same-origin`
+        // plus strict Origin/Referer consistency when both are present.
+        let is_same_origin_fetch = sec_fetch_site
+            .map(|v| v.trim().eq_ignore_ascii_case("same-origin"))
+            .unwrap_or(false);
+        if is_same_origin_fetch {
+            let referer_consistent = match (origin, referer) {
+                (Some(_), Some(ref_url)) => parse_url_origin(ref_url).is_some_and(|(rs, rh, rp)| {
+                    rs == src_scheme && rh == src_host && rp == src_port
+                }),
+                _ => true,
+            };
+            if referer_consistent {
+                return Ok(());
+            }
+        }
+    }
+
+    Err(AuthError::OriginMismatch)
+}
+
 /// Validate `Origin` (or `Referer` fallback) against expected `(scheme, host, port)`.
 ///
 /// - When `expected_https` is `true`, ONLY `https://` origins match; `http://` downgrade
@@ -274,32 +402,16 @@ pub fn validate_same_origin(
     referer: Option<&str>,
     require_origin_header: bool,
 ) -> Result<(), AuthError> {
-    let source = origin.or(referer);
-    let Some(src_url) = source else {
-        return if require_origin_header {
-            Err(AuthError::OriginMismatch)
-        } else {
-            Ok(())
-        };
-    };
-    let Some(host_raw) = effective_host.filter(|h| !h.trim().is_empty()) else {
-        return Err(AuthError::OriginMismatch);
-    };
-    let expected_scheme = if expected_https { "https" } else { "http" };
-    let expected_default_port = if expected_https { 443 } else { 80 };
-
-    let Some((src_scheme, src_host, src_port)) = parse_url_origin(src_url) else {
-        return Err(AuthError::OriginMismatch);
-    };
-    let Some((exp_host, exp_port)) = parse_host_port(host_raw, expected_default_port) else {
-        return Err(AuthError::OriginMismatch);
-    };
-
-    if src_scheme == expected_scheme && src_host == exp_host && src_port == exp_port {
-        Ok(())
-    } else {
-        Err(AuthError::OriginMismatch)
-    }
+    validate_same_origin_with_proxy(
+        effective_host,
+        None,
+        expected_https,
+        origin,
+        referer,
+        None,
+        false,
+        require_origin_header,
+    )
 }
 
 /// Look up a user's password hash field in a POSIX `/etc/shadow` file.
@@ -810,12 +922,50 @@ impl AuthEngine {
         csrf_header: Option<&str>,
         view_mode: Option<&str>,
     ) -> Result<(), AuthError> {
+        self.validate_write_guard_with_proxy(
+            session,
+            effective_host,
+            None,
+            expected_https,
+            origin,
+            referer,
+            None,
+            false,
+            csrf_header,
+            view_mode,
+        )
+    }
+
+    /// Validate CSRF token, reverse-proxy-aware same-origin, and replay-mode read-only guard.
+    #[allow(clippy::too_many_arguments)]
+    pub fn validate_write_guard_with_proxy(
+        &self,
+        session: &SessionRecord,
+        effective_host: Option<&str>,
+        forwarded_host: Option<&str>,
+        expected_https: bool,
+        origin: Option<&str>,
+        referer: Option<&str>,
+        sec_fetch_site: Option<&str>,
+        allow_proxy_host: bool,
+        csrf_header: Option<&str>,
+        view_mode: Option<&str>,
+    ) -> Result<(), AuthError> {
         if let Some(mode) = view_mode {
             if mode.eq_ignore_ascii_case("replay") {
                 return Err(AuthError::ReplayModeReadOnly);
             }
         }
-        validate_same_origin(effective_host, expected_https, origin, referer, false)?;
+        validate_same_origin_with_proxy(
+            effective_host,
+            forwarded_host,
+            expected_https,
+            origin,
+            referer,
+            sec_fetch_site,
+            allow_proxy_host,
+            false,
+        )?;
         let Some(tok) = csrf_header else {
             return Err(AuthError::CsrfInvalid);
         };

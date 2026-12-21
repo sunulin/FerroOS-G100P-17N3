@@ -120,14 +120,12 @@ function clear(el) {
 }
 
 function extractBoardIdentity(state) {
-  const ov = state.overview || {};
-  const cap = state.capabilities || {};
-  const hl = state.health || {};
-  const homeDev = ov.home?.device || {};
-  const boardId = ov.board_id || cap.board_id || hl.board_id || 'g100s-17n3';
-  const compatible = ov.compatible || cap.compatible || hl.compatible || 'zte,g100s-17n3';
-  const model = homeDev.model || cap.model || boardId.toUpperCase();
-  return { board_id: boardId, compatible, model, capabilities: cap };
+  const ov = state.overview || {}, cap = state.capabilities || {}, hl = state.health || {};
+  const ok = (...xs) => xs.map((v) => String(v || '').trim()).find((s) => s && s !== 'unknown') || '';
+  const compatible = ok(ov.compatible, cap.compatible, hl.compatible);
+  const boardId = ok(ov.board_id, cap.board_id, hl.board_id, compatible.replace(/^zte,(?:zxen-)?/i, ''));
+  const model = ok(ov.home?.device?.model, cap.model, hl.model, boardId.toUpperCase()) || 'FerroOS';
+  return { board_id: boardId || 'unknown', compatible, model, capabilities: cap };
 }
 
 export function mountAppShell({ rootEl, store, api, onLoginSuccess, onLogout }) {
@@ -150,6 +148,14 @@ export function mountAppShell({ rootEl, store, api, onLoginSuccess, onLogout }) 
   let expandedDomains = new Set([store.getState().route?.domain || 'overview']);
 
   let sidebarHost, topbarHost, bannerHost, viewHost, drawerHost, modalHost, cmdkHost, toastHost, veilHost;
+  let loginSubEl = null;
+  let loginModelEl = null;
+
+  function syncLoginBoard(st) {
+    const b = extractBoardIdentity(st);
+    if (loginSubEl) loginSubEl.textContent = `${b.model} · 路由器管理中心`;
+    if (loginModelEl) loginModelEl.textContent = b.model;
+  }
 
   async function probeSetupStatus() {
     if (setupAuditProbed) return;
@@ -157,7 +163,7 @@ export function mountAppShell({ rootEl, store, api, onLoginSuccess, onLogout }) 
     const localDone = readSetupDone();
     if (localDone) showSetupPill = false;
     try {
-      const res = await api.get('/api/v2/system/setup/audit');
+      const res = await api.get('/api/system/setup/audit');
       if (setupDismissedInSession) return;
       if (res && typeof res === 'object') {
         if (res.setup_completed === true) {
@@ -250,7 +256,7 @@ export function mountAppShell({ rootEl, store, api, onLoginSuccess, onLogout }) 
       h(
         'form',
         { class: 'stack', onSubmit: (ev) => { ev.preventDefault(); doSubmit(); } },
-        renderAlert('info', '保护路由器管理安全', '当前设备尚未设置管理员密码，建议立即设置 4 位以上密码。'),
+        renderAlert('info', '保护管理安全', '尚未设置管理员密码，建议立即设置 4 位以上密码。'),
         errBox,
         h('div', { class: 'field' }, h('label', { for: 'ferro-setup-new-pass' }, '新密码'), f1.shell),
         h('div', { class: 'field' }, h('label', { for: 'ferro-setup-confirm-pass' }, '确认新密码'), f2.shell)
@@ -321,7 +327,7 @@ export function mountAppShell({ rootEl, store, api, onLoginSuccess, onLogout }) 
     const emptyHintBox = h('div', {
       class: 'alert alert-info',
       style: { display: passwordEmpty ? 'block' : 'none', marginTop: '8px', padding: '8px 12px', fontSize: '12.5px', lineHeight: '1.45' },
-    }, '新设备尚未设置管理员密码，可直接点击登录');
+    }, '尚未设置密码，可直接点击登录');
     if (passwordEmpty) passCheck.setAttribute('class', 'forge-check is-valid');
 
     const errBox = h(
@@ -393,7 +399,7 @@ export function mountAppShell({ rootEl, store, api, onLoginSuccess, onLogout }) 
         'div',
         { class: 'login-brand forge-stagger' },
         brandLogoSvg(),
-        h('div', null, h('h1', null, 'FerroOS'), h('p', null, `${board.model} · 路由器管理中心`))
+        h('div', null, h('h1', null, 'FerroOS'), (loginSubEl = h('p', null, `${board.model} · 路由器管理中心`)))
       ),
       errBox,
       h(
@@ -413,8 +419,8 @@ export function mountAppShell({ rootEl, store, api, onLoginSuccess, onLogout }) 
       h(
         'div',
         { class: 'login-meta-strip forge-stagger forge-d3' },
-        h('span', { class: 'mono' }, board.model),
-        h('span', null, '本地安全会话 · 纯净离线控制台')
+        (loginModelEl = h('span', { class: 'mono' }, board.model)),
+        h('span', null, '本地安全会话 · 离线控制台')
       )
     );
 
@@ -441,6 +447,8 @@ export function mountAppShell({ rootEl, store, api, onLoginSuccess, onLogout }) 
 
   function ensureShellDom() {
     if (shellMounted) return;
+    loginSubEl = null;
+    loginModelEl = null;
     rootEl.className = '';
     clear(rootEl);
     sidebarHost = h('aside', { class: 'wb-sidebar', 'aria-label': '主导航' });
@@ -608,7 +616,8 @@ export function mountAppShell({ rootEl, store, api, onLoginSuccess, onLogout }) 
         String(pon.auth_status || '').toLowerCase() === 'authenticated' ||
         /^o5\b|(?:epon_)?link_up|registered|authenticated/i.test(String(pon.state || '')))
     );
-    const ponState = ponUp ? `${ponLbl} 在线` : (pon?.state || '');
+    const wanIf = String(home?.wan?.ifname || '').trim();
+    const ponState = ponUp ? `${ponLbl} 在线` : (!ponUp && (home?.wan?.up || netUp) && wanIf && !/^pon/i.test(wanIf) && wanIf !== 'eth0') ? `WAN ${wanIf.toUpperCase()}` : (pon?.state || '');
     const rtt = home?.wan?.rtt_ms;
 
     const statusText = home
@@ -647,8 +656,8 @@ export function mountAppShell({ rootEl, store, api, onLoginSuccess, onLogout }) 
             {
               type: 'button',
               class: 'btn btn-sm pw-empty-pill',
-              title: '当前尚未设置管理员密码，点击立即设置',
-              'aria-label': '未设密码，点击设置管理员密码',
+              title: '点击设置管理员密码',
+              'aria-label': '设置管理员密码',
               style: {
                 background: 'var(--amber-soft)',
                 borderColor: 'rgba(224, 145, 31, 0.36)',
@@ -674,7 +683,7 @@ export function mountAppShell({ rootEl, store, api, onLoginSuccess, onLogout }) 
             {
               type: 'button',
               class: 'btn btn-sm wizard-pill',
-              title: '新手流程化向导：一键体检并配置为满速最优参数',
+              title: '一键体检并优化为满速参数',
               'aria-label': '一键满速优化',
               style: { whiteSpace: 'nowrap', flexShrink: 0 },
               onClick: () => {
@@ -758,7 +767,7 @@ export function mountAppShell({ rootEl, store, api, onLoginSuccess, onLogout }) 
               type: 'button',
               class: 'btn btn-sm btn-primary',
               onClick: async () => {
-                await api.post('/api/v2/tx/confirm', {});
+                await api.post('/api/tx/confirm', {});
                 store.toast('配置已确认生效', 'ok');
                 await store.refreshTxStatus();
               },
@@ -767,7 +776,7 @@ export function mountAppShell({ rootEl, store, api, onLoginSuccess, onLogout }) 
               type: 'button',
               class: 'btn btn-sm btn-danger',
               onClick: async () => {
-                await api.post('/api/v2/tx/rollback', {});
+                await api.post('/api/tx/rollback', {});
                 store.toast('已撤销并恢复原配置', 'warn');
                 await store.refreshTxStatus();
               },
@@ -949,11 +958,12 @@ export function mountAppShell({ rootEl, store, api, onLoginSuccess, onLogout }) 
       passwordStatusProbed = false;
       passwordPromptShown = false;
       if (changed.includes('auth')) renderLoginScreen();
+      else if (changed.includes('health')) syncLoginBoard(st);
       return;
     }
     const wasUnmounted = !shellMounted;
     ensureShellDom();
-    if (wasUnmounted || changed.some((k) => ['route', 'overview', 'capabilities', 'mobileNavOpen'].includes(k))) {
+    if (wasUnmounted || changed.some((k) => ['route', 'overview', 'capabilities', 'health', 'mobileNavOpen'].includes(k))) {
       renderSidebar();
     }
     if (wasUnmounted || changed.some((k) => ['route', 'overview', 'theme', 'mobileNavOpen', 'auth'].includes(k))) {

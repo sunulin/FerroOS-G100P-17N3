@@ -315,7 +315,7 @@ flash_kind() {
 		printf '%s\n' "$id" | grep -Eq '^ef,aa,22(,[0-9a-f][0-9a-f])*$' || return 1
 		[ "$(printf '%s\n' "$id" | wc -l)" -eq 1 ] || return 1
 		echo winbond ;;
-	01,25,01,25|01,25,01,25,00,00,00)
+	01,25,01,25|01,25,01,25,00,00,00|01,25,01,25,00,00,00,00)
 		grep -iq '^flashtype:[[:space:]]*HYF2GQ4UTACAE[[:space:]]*$' "$2" || return 1
 		echo heyang ;;
 	*) return 1 ;;

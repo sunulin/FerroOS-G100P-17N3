@@ -311,7 +311,7 @@ fn publish_tx_state_event(
 }
 
 // ---------------------------------------------------------------------------
-// Transactional Config Endpoints (`/api/v2/tx/*`) backed by real `zwrt-txcfg`
+// Transactional Config Endpoints (`/api/tx/*`) backed by real `zwrt-txcfg`
 // ---------------------------------------------------------------------------
 
 pub fn handle_tx_status(state_dir: &Path, config_path: &Path, request_id: &str) -> HttpResponse {
@@ -748,7 +748,7 @@ pub fn handle_tx_drift_resolve(
 }
 
 // ---------------------------------------------------------------------------
-// 32-Slot Hardware MAC Rate-Limit Endpoints (`/api/v2/traffic/limits`)
+// 32-Slot Hardware MAC Rate-Limit Endpoints (`/api/traffic/limits`)
 // backed by real `zte-sqm-ctl::hw_slots::HwRateSlotManager`
 // ---------------------------------------------------------------------------
 
@@ -1043,7 +1043,7 @@ pub fn handle_traffic_limits_delete(
 }
 
 // ---------------------------------------------------------------------------
-// Multi-WAN & Patch 749 Binding (`/api/v2/wan/multiwan`, `/api/v2/wan/lines`, `/api/v2/wan/flush`)
+// Multi-WAN & Patch 749 Binding (`/api/wan/multiwan`, `/api/wan/lines`, `/api/wan/flush`)
 // backed by real `zte-npu-ctl::wan_ports` + `zwrt-netd::multiwan`
 // ---------------------------------------------------------------------------
 
@@ -1211,7 +1211,7 @@ pub fn handle_wan_multiwan(sysroot: Option<&Path>, board: &BoardCapabilities) ->
     HttpResponse::json(200, w.into_string())
 }
 
-/// Real WAN redial endpoint (`POST /api/v2/wan/multiwan/redial`):
+/// Real WAN redial endpoint (`POST /api/wan/multiwan/redial`):
 /// executes `ubus down` -> release settle -> Patch 749 NPU flowtable flush -> `ubus up`.
 pub fn handle_wan_multiwan_redial(
     req: &HttpRequest,
@@ -1251,7 +1251,7 @@ pub fn handle_wan_multiwan_redial(
     )
 }
 
-/// Canonical `POST /api/v2/wan/flush` aligned 100% with `openapi.yaml#WanFlushRequest/Response`.
+/// Canonical `POST /api/wan/flush` aligned 100% with `openapi.yaml#WanFlushRequest/Response`.
 pub fn handle_wan_flush(
     req: &HttpRequest,
     sysroot: Option<&Path>,
@@ -1431,7 +1431,7 @@ pub fn handle_wan_flush(
 }
 
 // ---------------------------------------------------------------------------
-// Policy Metadata Contract (`/api/v2/traffic/routing`)
+// Policy Metadata Contract (`/api/traffic/routing`)
 // backed by real `zwrt-fw::PolicyMetadataContract`
 // ---------------------------------------------------------------------------
 
@@ -1474,7 +1474,7 @@ pub fn handle_policy_metadata(policy_gen: u64, board: &BoardCapabilities) -> Htt
 }
 
 // ---------------------------------------------------------------------------
-// FTTR Capability Truth & Laser Safety (`/api/v2/wireless/fttr`, `/api/v2/wireless/fttr/laser`)
+// FTTR Capability Truth & Laser Safety (`/api/wireless/fttr`, `/api/wireless/fttr/laser`)
 // backed by real `zte-npu-ctl::fttr` + `zte-fttrd` ubus live telemetry fusion
 // ---------------------------------------------------------------------------
 
@@ -1799,6 +1799,9 @@ fn fetch_zte_fttrd_live_json(
     sysroot: Option<&Path>,
     ownership: &zte_npu_ctl::fttr::OltOwnershipSnapshot,
 ) -> Option<String> {
+    if ownership.active_owner == Some(OltControllerStack::ZwrtOlt) {
+        return None;
+    }
     if let Some(root) = sysroot {
         let raw = fs::read_to_string(root.join("tmp/zte_fttr_status.json")).ok()?;
         return build_zte_fttrd_olt_live_json(&raw);
@@ -1807,8 +1810,7 @@ fn fetch_zte_fttrd_live_json(
         || ownership
             .enabled_in_uci
             .contains(&OltControllerStack::ZteFttrd)
-        || (Path::new("/usr/sbin/zte-fttrd").exists()
-            && ownership.active_owner != Some(OltControllerStack::ZwrtOlt));
+        || Path::new("/usr/sbin/zte-fttrd").exists();
     if !fttrd_likely {
         return None;
     }
@@ -2209,7 +2211,7 @@ fn execute_fttr_laser_action(
 }
 
 // ---------------------------------------------------------------------------
-// OTA Status & Artifact Guard (`/api/v2/system/ota`, `/api/v2/ota/status`, `/api/v2/system/ota/apply`)
+// OTA Status & Artifact Guard (`/api/system/ota`, `/api/ota/status`, `/api/system/ota/apply`)
 // backed by real `zte-ota`
 // ---------------------------------------------------------------------------
 
@@ -2401,9 +2403,10 @@ extern "C" fn cli_signal_handler(_sig: std::os::raw::c_int) {
 
 fn print_cli_usage() {
     let _ = io::stdout().write_all(
-        b"ferro-apid 4.0.1 (FerroOS deterministic control-plane API daemon)\n\
+        b"ferro-apid 4.0.4 (FerroOS deterministic control-plane API daemon)\n\
 Usage:\n\
-  ferro-apid [--socket <path>] [--sysroot <dir>] [--tx-state-dir <dir>] [--tx-config <path>]\n\
+  ferro-apid [--socket <path>] [--listen-http <addr>] [--www-root <dir>]\n\
+             [--sysroot <dir>] [--tx-state-dir <dir>] [--tx-config <path>]\n\
              [--shadow-file <path> | --hash-file <path>] [--allow-http] [--check-config]\n\
   ferro-apid --version | --help\n",
     );
@@ -2424,7 +2427,7 @@ pub fn run_cli(args: &[String]) -> i32 {
             }
             "-V" | "--version" => {
                 let _ = io::stdout().write_all(
-                    b"ferro-apid 4.0.1 (FerroOS deterministic control-plane API daemon)\n",
+                    b"ferro-apid 4.0.4 (FerroOS deterministic control-plane API daemon)\n",
                 );
                 return 0;
             }
@@ -2441,6 +2444,24 @@ pub fn run_cli(args: &[String]) -> i32 {
                     return 2;
                 };
                 cfg.socket_path = PathBuf::from(v);
+            }
+            "--listen-http" => {
+                i += 1;
+                let Some(v) = args.get(i) else {
+                    let _ = io::stderr().write_all(b"ferro-apid: --listen-http requires an address\n");
+                    return 2;
+                };
+                if !v.trim().is_empty() {
+                    cfg.listen_http = Some(v.trim().to_string());
+                }
+            }
+            "--www-root" => {
+                i += 1;
+                let Some(v) = args.get(i) else {
+                    let _ = io::stderr().write_all(b"ferro-apid: --www-root requires a directory\n");
+                    return 2;
+                };
+                cfg.www_root = PathBuf::from(v);
             }
             "--sysroot" => {
                 i += 1;
@@ -2504,6 +2525,12 @@ pub fn run_cli(args: &[String]) -> i32 {
         w.kv_bool("ok", true);
         w.kv_str("service", "ferro-apid");
         w.kv_str("socket_path", &cfg.socket_path.to_string_lossy());
+        if let Some(ref lh) = cfg.listen_http {
+            w.kv_str("listen_http", lh);
+        } else {
+            w.kv_null("listen_http");
+        }
+        w.kv_str("www_root", &cfg.www_root.to_string_lossy());
         w.kv_str("board_id", &caps.board_id);
         w.kv_str("compatible", &caps.compatible);
         w.kv_bool("allow_http", !cfg.auth.secure_cookie);
@@ -2562,7 +2589,7 @@ mod tests {
         let n6 = BoardCapabilities::g100p_17n6();
         let req_on = make_req(
             "POST",
-            "/api/v2/wireless/fttr/laser",
+            "/api/wireless/fttr/laser",
             "",
             r#"{"action":"start","confirm":true}"#,
         );
@@ -2574,7 +2601,7 @@ mod tests {
         for act in ["start", "stop", "laser_on", "laser_off"] {
             let req = make_req(
                 "POST",
-                "/api/v2/wireless/fttr/laser",
+                "/api/wireless/fttr/laser",
                 "",
                 &format!(r#"{{"action":"{act}","confirm":true}}"#),
             );
@@ -2587,7 +2614,7 @@ mod tests {
 
         let bad_req = make_req(
             "POST",
-            "/api/v2/wireless/fttr/laser",
+            "/api/wireless/fttr/laser",
             "",
             r#"{"action":"invalid_op"}"#,
         );
@@ -2596,7 +2623,7 @@ mod tests {
 
         // Also accepts `{ "enabled": true|false }` for the PON/FTTR dual optical toggle
         let r_en = handle_fttr_laser_req(
-            &make_req("POST", "/api/v2/wireless/fttr/laser", "", r#"{"enabled":true}"#),
+            &make_req("POST", "/api/wireless/fttr/laser", "", r#"{"enabled":true}"#),
             Some(&dir),
             &s17,
             "req-fttr-4",
@@ -2607,7 +2634,7 @@ mod tests {
         assert!(b_en.contains(r#""enabled":true"#), "{b_en}");
 
         let r_dis = handle_fttr_laser_req(
-            &make_req("POST", "/api/v2/wireless/fttr/laser", "", r#"{"enabled":false}"#),
+            &make_req("POST", "/api/wireless/fttr/laser", "", r#"{"enabled":false}"#),
             Some(&dir),
             &s17,
             "req-fttr-5",
@@ -2655,7 +2682,7 @@ mod tests {
         let rc_resp = handle_fttr_laser_req(
             &make_req(
                 "POST",
-                "/api/v2/wireless/fttr/laser",
+                "/api/wireless/fttr/laser",
                 "",
                 r#"{"action":"resolve_conflict","confirm":true}"#,
             ),
@@ -2668,6 +2695,55 @@ mod tests {
         assert!(rc_body.contains(r#""action":"resolve_conflict""#), "{rc_body}");
         assert!(rc_body.contains(r#""resolved":true"#), "{rc_body}");
         assert!(rc_body.contains(r#""has_conflict":false"#), "{rc_body}");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fttr_status_skips_zte_fttrd_and_reads_zwrt_olt_state_json_when_zwrt_olt_owns_lock() {
+        let dir = PathBuf::from(format!("/tmp/fa4_be_zwrt_olt_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("proc/device-tree")).unwrap();
+        fs::create_dir_all(dir.join("var/lock")).unwrap();
+        fs::create_dir_all(dir.join("var/run/zwrt-olt")).unwrap();
+        fs::create_dir_all(dir.join("tmp")).unwrap();
+        fs::write(dir.join("proc/device-tree/compatible"), b"zte,g100s-17n3\0").unwrap();
+        fs::write(
+            dir.join("var/lock/ferro-olt-owner.lock"),
+            format!(
+                "owner=zwrt-olt\npid={}\nperipheral=/dev/peripheral\nacquired_at=1735000000\n",
+                std::process::id()
+            ),
+        )
+        .unwrap();
+        // Both zte-fttrd stub and zwrt-olt live state exist; active_owner=zwrt-olt MUST win.
+        fs::write(
+            dir.join("tmp/zte_fttr_status.json"),
+            r#"{"hw_ready":true,"laser_on":false,"online_count":9,"onus":[{"onu_id":9,"sn":"STALEFTTR99"}]}"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("var/run/zwrt-olt/state.json"),
+            format!(
+                r#"{{"running":true,"pid":{},"status":{{"运行状态":"running","下行激光已开启":true,"在线从光猫数":1}},"onus":{{"总数":1,"从光猫列表":[{{"编号":1,"序列号":"ZWRT0001"}}]}},"alarms":{{"总数":0}},"diag":{{"发射光功率dBm":3.4}},"policy":{{"mode":"bridge"}}}}"#,
+                std::process::id()
+            ),
+        )
+        .unwrap();
+
+        let board = BoardCapabilities::detect(Some(&dir));
+        let ownership = inspect_olt_ownership_with_root(Some(&dir));
+        assert_eq!(ownership.active_owner, Some(OltControllerStack::ZwrtOlt));
+        assert!(fetch_zte_fttrd_live_json(Some(&dir), &ownership).is_none());
+
+        let resp = handle_fttr_status(Some(&dir), &board);
+        assert_eq!(resp.status, 200);
+        let body = String::from_utf8_lossy(&resp.body);
+        assert!(body.contains(r#""enabled":true"#), "{body}");
+        assert!(body.contains(r#""laser_on":true"#), "{body}");
+        assert!(body.contains(r#""ZWRT0001""#), "{body}");
+        assert!(body.contains(r#""diag":{"发射光功率dBm":3.4}"#), "{body}");
+        assert!(!body.contains("STALEFTTR99"), "zte-fttrd must not preempt zwrt-olt: {body}");
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -2717,7 +2793,7 @@ mod tests {
         // Real redial route offline sysroot resolves binding deterministically without live ubus
         let redial_req = make_req(
             "POST",
-            "/api/v2/wan/multiwan/redial",
+            "/api/wan/multiwan/redial",
             "",
             r#"{"logical_wan":"wan"}"#,
         );
@@ -2732,7 +2808,7 @@ mod tests {
         // Forbidden pppoe_sid 0xffff rejected
         let bad_sid = make_req(
             "POST",
-            "/api/v2/wan/multiwan/redial",
+            "/api/wan/multiwan/redial",
             "",
             r#"{"logical_wan":"wan","pppoe_sid":65535}"#,
         );
@@ -2753,7 +2829,7 @@ mod tests {
         fs::write(dir.join("var/run/zte-ota/check.json"), cache_json).unwrap();
 
         let board = BoardCapabilities::g100s_17n3();
-        let req_q = make_req("GET", "/api/v2/system/ota", "check=1", "");
+        let req_q = make_req("GET", "/api/system/ota", "check=1", "");
         let resp = handle_ota_status_req(&req_q, Some(&dir), &board);
         assert_eq!(resp.status, 200);
         let body = String::from_utf8_lossy(&resp.body);
@@ -2761,7 +2837,7 @@ mod tests {
         assert!(body.contains(r#""latest_version":"4.0.0-alpha2""#), "{body}");
         assert!(body.contains(r#""checked_at":1735000100"#), "{body}");
 
-        let req_post = make_req("POST", "/api/v2/system/ota/apply", "", r#"{"action":"check"}"#);
+        let req_post = make_req("POST", "/api/system/ota/apply", "", r#"{"action":"check"}"#);
         let resp_post = handle_ota_apply_guard(&req_post, Some(&dir), &board, "req-ota-chk");
         assert_eq!(resp_post.status, 200);
         assert!(String::from_utf8_lossy(&resp_post.body).contains(r#""latest_version":"4.0.0-alpha2""#));

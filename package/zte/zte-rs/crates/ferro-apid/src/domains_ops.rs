@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! Real sysroot-parameterized OpenWrt operations domain adapters for `ferro-apid`:
-//! - M6 Security & VPN (`/api/v2/security/*`, `/api/v2/services/upnp`)
-//! - M7 Services, Storage & Tasks (`/api/v2/services/*`, `/api/v2/storage/*`, `/api/v2/tasks/*`)
-//! - M8 Ferro Lab & Flight (`/api/v2/lab/*`, `/api/v2/flight/*`)
-//! - M9 System, Artifacts & Tx Ledger (`/api/v2/system/*`, `/api/v2/artifacts/*`, `/api/v2/tx/{ledger,import-report}`)
+//! - M6 Security & VPN (`/api/security/*`, `/api/services/upnp`)
+//! - M7 Services, Storage & Tasks (`/api/services/*`, `/api/storage/*`, `/api/tasks/*`)
+//! - M8 Ferro Lab & Flight (`/api/lab/*`, `/api/flight/*`)
+//! - M9 System, Artifacts & Tx Ledger (`/api/system/*`, `/api/artifacts/*`, `/api/tx/{ledger,import-report}`)
 //!
 //! Strict invariants:
 //! - Zero external crates, zero AI / zero MCP, zero hardcoded fake data
@@ -295,7 +295,7 @@ fn uci_add_section(pkg: &str, stype: &str) -> Result<String, String> {
 }
 
 // ============================================================================
-// M6 Security & VPN (`/api/v2/security/*`, `/api/v2/services/upnp`)
+// M6 Security & VPN (`/api/security/*`, `/api/services/upnp`)
 // ============================================================================
 
 fn is_valid_ipv4_or_cidr(s: &str) -> bool {
@@ -1096,7 +1096,7 @@ pub fn handle_security_nat_post(
         if let Err(e) = apply {
             return HttpResponse::error_json(500, "INTERNAL_ERROR", &e, request_id);
         }
-        // Keep TSV clean on live router so `GET /api/v2/security/nat` never duplicates UCI entries.
+        // Keep TSV clean on live router so `GET /api/security/nat` never duplicates UCI entries.
         let _ = save_tsv_rows(&path, &rows);
     } else {
         if action != "delete" {
@@ -1988,7 +1988,7 @@ pub fn handle_upnp_post(
 }
 
 // ============================================================================
-// M7 Services, Storage & Tasks (`/api/v2/services/*`, `/api/v2/storage/*`, `/api/v2/tasks/*`)
+// M7 Services, Storage & Tasks (`/api/services/*`, `/api/storage/*`, `/api/tasks/*`)
 // ============================================================================
 
 pub fn handle_services_dhcp_get(
@@ -2422,7 +2422,7 @@ pub fn handle_services_dhcp_post(
         if let Err(e) = apply {
             return HttpResponse::error_json(500, "INTERNAL_ERROR", &e, request_id);
         }
-        // Keep TSV clean on live hardware to prevent duplicate entries in `GET /api/v2/services/dhcp`.
+        // Keep TSV clean on live hardware to prevent duplicate entries in `GET /api/services/dhcp`.
         let _ = save_tsv_rows(&path, &rows);
     } else {
         if !is_delete {
@@ -3647,7 +3647,7 @@ pub fn handle_task_cancel(
 }
 
 // ============================================================================
-// M8 Ferro Lab & Flight (`/api/v2/lab/*`, `/api/v2/flight/*`)
+// M8 Ferro Lab & Flight (`/api/lab/*`, `/api/flight/*`)
 // ============================================================================
 
 pub fn handle_lab_ab_get(tx_state_dir: &Path, board: &BoardCapabilities) -> HttpResponse {
@@ -3834,7 +3834,7 @@ pub fn handle_flight_events(
 }
 
 // ============================================================================
-// M9 System, Artifacts & Tx Ledger (`/api/v2/system/*`, `/api/v2/artifacts/*`, `/api/v2/tx/*`)
+// M9 System, Artifacts & Tx Ledger (`/api/system/*`, `/api/artifacts/*`, `/api/tx/*`)
 // ============================================================================
 
 fn parse_meminfo_map(sysroot: Option<&Path>) -> BTreeMap<String, u64> {
@@ -4341,6 +4341,267 @@ const PROTECTED_CORE_SERVICES: [&str; 5] = [
     "firewall",
 ];
 
+/// Common optional (non-core) plugins exposed with live `/proc` running state,
+/// real `VmRSS` memory footprint, and atomic `on`/`off` UCI+init.d switch semantics.
+const OPTIONAL_PLUGIN_PROCS: [(&str, &str); 10] = [
+    ("ddnsto", "ddnstod"),
+    ("ttyd", "ttyd"),
+    ("swanctl", "charon"),
+    ("ksmbd", "ksmbd.mountd"),
+    ("miniupnpd", "miniupnpd"),
+    ("usteer", "usteerd"),
+    ("zte-fttrd", "zte-fttrd"),
+    ("sqm-npu", "sqm-npu-autorate"),
+    ("g100s-lowlat", "zte-lowlat"),
+    ("ddns", "dynamic_dns_updater"),
+];
+
+fn parse_proc_vm_rss_kb(status_text: &str) -> u64 {
+    for line in status_text.lines() {
+        if let Some(rest) = line.strip_prefix("VmRSS:") {
+            if let Some(tok) = rest.split_ascii_whitespace().next() {
+                if let Ok(kb) = tok.parse::<u64>() {
+                    return kb;
+                }
+            }
+        }
+    }
+    0
+}
+
+fn proc_is_zombie(status_text: &str) -> bool {
+    status_text.lines().any(|l| {
+        l.starts_with("State:") && l["State:".len()..].trim_start().starts_with('Z')
+    })
+}
+
+fn proc_matches_optional_plugin(comm: &str, cmdline_bytes: &[u8], proc_name: &str) -> bool {
+    if comm == proc_name {
+        return true;
+    }
+    // Linux `/proc/<pid>/comm` truncates at 15 chars (`TASK_COMM_LEN - 1`), e.g.
+    // `sqm-npu-autorate` -> `sqm-npu-autorat`, `dynamic_dns_updater` -> `dynamic_dns_upd`.
+    if proc_name.len() > 15 && comm == &proc_name[..15] {
+        return true;
+    }
+    if !cmdline_bytes.is_empty() {
+        let mut args = cmdline_bytes.split(|&b| b == 0).filter(|s| !s.is_empty());
+        if let Some(arg0) = args.next() {
+            let s0 = String::from_utf8_lossy(arg0);
+            let base0 = s0.rsplit('/').next().unwrap_or(s0.as_ref());
+            if base0 == proc_name || base0.strip_suffix(".sh") == Some(proc_name) {
+                return true;
+            }
+            // Shell-wrapped scripts (e.g. `/bin/sh /usr/lib/ddns/dynamic_dns_updater.sh ...`)
+            if matches!(base0, "sh" | "ash" | "busybox") {
+                for arg in args.take(3) {
+                    let sa = String::from_utf8_lossy(arg);
+                    let base = sa.rsplit('/').next().unwrap_or(sa.as_ref());
+                    if base == proc_name || base.strip_suffix(".sh") == Some(proc_name) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Single-pass `/proc` scan collecting `(running, total_rss_kb)` for all optional plugins.
+fn scan_optional_plugin_procs(sysroot: Option<&Path>) -> BTreeMap<&'static str, (bool, u64)> {
+    let mut stats: BTreeMap<&'static str, (bool, u64)> = OPTIONAL_PLUGIN_PROCS
+        .iter()
+        .map(|&(svc, _)| (svc, (false, 0u64)))
+        .collect();
+    let proc_dir = resolve_in_sysroot(sysroot, "/proc");
+    let Ok(entries) = fs::read_dir(&proc_dir) else {
+        return stats;
+    };
+    for ent in entries.flatten() {
+        let fname = ent.file_name();
+        let Some(name_str) = fname.to_str() else {
+            continue;
+        };
+        if name_str.is_empty() || !name_str.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let pid_dir = ent.path();
+        let comm_raw = fs::read_to_string(pid_dir.join("comm")).unwrap_or_default();
+        let comm = comm_raw.trim();
+        let cmdline = fs::read(pid_dir.join("cmdline")).unwrap_or_default();
+
+        let mut matched_svc: Option<&'static str> = None;
+        for &(svc, proc_name) in &OPTIONAL_PLUGIN_PROCS {
+            if proc_matches_optional_plugin(comm, &cmdline, proc_name) {
+                matched_svc = Some(svc);
+                break;
+            }
+        }
+        let Some(svc) = matched_svc else {
+            continue;
+        };
+        let status = fs::read_to_string(pid_dir.join("status")).unwrap_or_default();
+        if proc_is_zombie(&status) {
+            continue;
+        }
+        let rss_kb = parse_proc_vm_rss_kb(&status);
+        if let Some(slot) = stats.get_mut(svc) {
+            slot.0 = true;
+            slot.1 = slot.1.saturating_add(rss_kb);
+        }
+    }
+    stats
+}
+
+fn read_uci_opt_bool(
+    sysroot: Option<&Path>,
+    uci_path: &str,
+    stype: &str,
+    key: &str,
+) -> Option<bool> {
+    let uci = parse_uci_file(&resolve_in_sysroot(sysroot, uci_path));
+    let sec = uci.iter().find(|s| s.stype == stype)?;
+    sec.opt(key).map(|_| sec.opt_bool(key, false))
+}
+
+fn ddnsto_has_configured_token(sysroot: Option<&Path>) -> bool {
+    let uci = parse_uci_file(&resolve_in_sysroot(sysroot, "/etc/config/ddnsto"));
+    uci.iter()
+        .filter(|s| s.stype == "ddnsto")
+        .any(|s| s.opt("token").map(|v| !v.trim().is_empty()).unwrap_or(false))
+}
+
+fn merge_cmd_output(out: String, err: String) -> String {
+    if err.trim().is_empty() {
+        out
+    } else if out.trim().is_empty() {
+        err
+    } else {
+        format!("{}\n{}", out.trim_end(), err.trim_end())
+    }
+}
+
+fn sync_optional_plugin_uci_live(name: &str, turn_on: bool) {
+    let val = if turn_on { "1" } else { "0" };
+    match name {
+        "ddnsto" => {
+            if Path::new("/etc/config/ddnsto").exists() {
+                let sec = find_live_uci_section_ref("ddnsto", "ddnsto", |_| true)
+                    .unwrap_or_else(|| "ddnsto.@ddnsto[0]".to_string());
+                let _ = uci_set(&format!("{sec}.enabled"), val);
+                let _ = run_uci_cmd(&["commit", "ddnsto"]);
+            }
+        }
+        "ttyd" => {
+            if Path::new("/etc/config/ttyd").exists() {
+                let sec = find_live_uci_section_ref("ttyd", "ttyd", |_| true)
+                    .unwrap_or_else(|| "ttyd.@ttyd[0]".to_string());
+                let _ = uci_set(&format!("{sec}.enable"), val);
+                let _ = run_uci_cmd(&["commit", "ttyd"]);
+            }
+        }
+        "miniupnpd" => {
+            if Path::new("/etc/config/upnpd").exists() {
+                let sec = find_live_uci_section_ref("upnpd", "upnpd", |_| true)
+                    .unwrap_or_else(|| "upnpd.config".to_string());
+                let _ = uci_set(&format!("{sec}.enabled"), val);
+                let _ = run_uci_cmd(&["commit", "upnpd"]);
+            }
+        }
+        "zte-fttrd" => {
+            if Path::new("/etc/config/zte_fttr").exists() {
+                let sec = find_live_uci_section_ref("zte_fttr", "fttr", |_| true)
+                    .unwrap_or_else(|| "zte_fttr.global".to_string());
+                let _ = uci_set(&format!("{sec}.enabled"), val);
+                let _ = run_uci_cmd(&["commit", "zte_fttr"]);
+            }
+        }
+        "sqm-npu" => {
+            if Path::new("/etc/config/sqm-npu").exists() {
+                let sec = find_live_uci_section_ref("sqm-npu", "wan", |_| true)
+                    .unwrap_or_else(|| "sqm-npu.wan".to_string());
+                let _ = uci_set(&format!("{sec}.enabled"), val);
+                let _ = run_uci_cmd(&["commit", "sqm-npu"]);
+            }
+        }
+        "ksmbd" => {
+            if Path::new("/etc/config/ksmbd").exists() {
+                let sec = find_live_uci_section_ref("ksmbd", "globals", |_| true)
+                    .unwrap_or_else(|| "ksmbd.@globals[0]".to_string());
+                let _ = uci_set(&format!("{sec}.enabled"), val);
+                let _ = run_uci_cmd(&["commit", "ksmbd"]);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn apply_optional_plugin_toggle_live(
+    name: &str,
+    turn_on: bool,
+    script_str: &str,
+) -> (i32, &'static str, String) {
+    // `swanctl`: delegate to `ipsec-gw-ctl` when present (on `off`, only invoke
+    // `ipsec-gw-ctl disable` when IPsec-GW is active so non-IPsec custom dnsmasq
+    // configs are never disturbed, then stop + disable `swanctl` unconditionally).
+    if name == "swanctl" && Path::new("/usr/sbin/ipsec-gw-ctl").exists() {
+        let ipsec_active = Path::new("/etc/ipsec-gw/enabled").exists()
+            || read_uci_opt_bool(None, "/etc/config/ipsec_gw", "ipsec_gw", "enabled")
+                .unwrap_or(false);
+        if turn_on {
+            let res =
+                match crate::live_hw::run_cmd_capture_timeout("/usr/sbin/ipsec-gw-ctl", &["enable"], 25_000) {
+                    Ok((code, out, err)) => {
+                        (code, if code == 0 { "ok" } else { "failed" }, merge_cmd_output(out, err))
+                    }
+                    Err(e) => (-1, "failed", e),
+                };
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            return res;
+        } else if ipsec_active {
+            let res =
+                match crate::live_hw::run_cmd_capture_timeout("/usr/sbin/ipsec-gw-ctl", &["disable"], 15_000) {
+                    Ok((code, out, err)) => {
+                        (code, if code == 0 { "ok" } else { "failed" }, merge_cmd_output(out, err))
+                    }
+                    Err(e) => (-1, "failed", e),
+                };
+            let _ = crate::live_hw::run_cmd_capture_timeout(script_str, &["stop"], 5000);
+            let _ = crate::live_hw::run_cmd_capture_timeout(script_str, &["disable"], 5000);
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            return res;
+        }
+    }
+
+    sync_optional_plugin_uci_live(name, turn_on);
+
+    let res = if turn_on {
+        let _ = crate::live_hw::run_cmd_capture_timeout(script_str, &["enable"], 8000);
+        let start_verb = if matches!(name, "ddnsto" | "ksmbd" | "miniupnpd") {
+            "restart"
+        } else {
+            "start"
+        };
+        match crate::live_hw::run_cmd_capture_timeout(script_str, &[start_verb], 8000) {
+            Ok((code, out, err)) => {
+                (code, if code == 0 { "ok" } else { "failed" }, merge_cmd_output(out, err))
+            }
+            Err(e) => (-1, "failed", e),
+        }
+    } else {
+        let stop_res = match crate::live_hw::run_cmd_capture_timeout(script_str, &["stop"], 8000) {
+            Ok((code, out, err)) => {
+                (code, if code == 0 { "ok" } else { "failed" }, merge_cmd_output(out, err))
+            }
+            Err(e) => (-1, "failed", e),
+        };
+        let _ = crate::live_hw::run_cmd_capture_timeout(script_str, &["disable"], 8000);
+        stop_res
+    };
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    res
+}
+
 pub fn handle_system_services_get(
     sysroot: Option<&Path>,
     board: &BoardCapabilities,
@@ -4355,11 +4616,12 @@ pub fn handle_system_services_get(
         }
     }
     names.sort();
+    let plugin_procs = scan_optional_plugin_procs(sysroot);
     let receipt = build_read_receipt(
         board,
         init_dir.exists(),
         HwProgrammed::NotApplicable,
-        "init.d service inventory with managed-core protection markers",
+        "init.d service inventory with managed-core protection markers and optional plugin RSS",
     );
     let mut w = JsonWriter::with_capacity(2048);
     w.begin_obj();
@@ -4368,17 +4630,42 @@ pub fn handle_system_services_get(
     for name in &names {
         let protected = PROTECTED_CORE_SERVICES.contains(&name.as_str());
         let rc_enabled = crate::live_hw::check_init_enabled(sysroot, name);
-        let enabled = if name == "ttyd" {
-            rc_enabled && read_ttyd_uci_enabled(sysroot).unwrap_or(false)
-        } else {
-            rc_enabled
+        let enabled = match name.as_str() {
+            "ttyd" => rc_enabled && read_ttyd_uci_enabled(sysroot).unwrap_or(false),
+            "ddnsto" => {
+                rc_enabled
+                    && read_uci_opt_bool(sysroot, "/etc/config/ddnsto", "ddnsto", "enabled")
+                        .unwrap_or(true)
+            }
+            "miniupnpd" => {
+                rc_enabled
+                    && read_uci_opt_bool(sysroot, "/etc/config/upnpd", "upnpd", "enabled")
+                        .unwrap_or(true)
+            }
+            "zte-fttrd" => {
+                rc_enabled
+                    && read_uci_opt_bool(sysroot, "/etc/config/zte_fttr", "fttr", "enabled")
+                        .unwrap_or(true)
+            }
+            "sqm-npu" => {
+                rc_enabled
+                    && read_uci_opt_bool(sysroot, "/etc/config/sqm-npu", "wan", "enabled")
+                        .unwrap_or(true)
+            }
+            "ksmbd" => {
+                rc_enabled
+                    && read_uci_opt_bool(sysroot, "/etc/config/ksmbd", "globals", "enabled")
+                        .unwrap_or(true)
+            }
+            _ => rc_enabled,
         };
         w.begin_obj();
         w.kv_str("name", name);
         w.kv_bool("protected_core", protected);
         w.kv_bool("enabled", enabled);
-        if name == "ttyd" {
-            w.kv_bool("running", is_proc_running_in_sysroot(sysroot, "ttyd"));
+        if let Some(&(running, rss_kb)) = plugin_procs.get(name.as_str()) {
+            w.kv_bool("running", running);
+            w.kv_u64("rss_kb", rss_kb);
         }
         w.end_obj();
     }
@@ -4396,17 +4683,20 @@ pub fn handle_system_service_action(
     board: &BoardCapabilities,
     request_id: &str,
 ) -> HttpResponse {
-    if !matches!(action, "start" | "stop" | "restart" | "reload" | "enable" | "disable") {
+    if !matches!(
+        action,
+        "start" | "stop" | "restart" | "reload" | "enable" | "disable" | "on" | "off"
+    ) {
         return HttpResponse::error_json(400, "VALIDATION_ERROR", "unsupported service action", request_id);
     }
     if name.contains('/') || name.contains("..") || name.is_empty() {
         return HttpResponse::error_json(400, "VALIDATION_ERROR", "invalid service name", request_id);
     }
-    if PROTECTED_CORE_SERVICES.contains(&name) && matches!(action, "stop" | "disable") {
+    if PROTECTED_CORE_SERVICES.contains(&name) && matches!(action, "stop" | "disable" | "off") {
         return HttpResponse::error_json_reason(
             409,
             "AUTHORITY_VIOLATION",
-            "refusing raw stop/disable on managed core control-plane service",
+            "refusing raw stop/disable/off on managed core control-plane service",
             request_id,
             "protected_core_service",
         );
@@ -4416,32 +4706,51 @@ pub fn handle_system_service_action(
         return HttpResponse::error_json(404, "NOT_FOUND", "init.d service not found", request_id);
     }
 
+    if name == "ddnsto" && action == "on" && !ddnsto_has_configured_token(sysroot) {
+        return HttpResponse::error_json_reason(
+            400,
+            "VALIDATION_ERROR",
+            "请先在「安全与 VPN → DDNSTO」页面填写有效的 Token 后再开启服务",
+            request_id,
+            "ddnsto_token_missing",
+        );
+    }
+    if name == "zte-fttrd"
+        && action == "on"
+        && board.fttr_matrix.support_tier == zte_npu_ctl::fttr::FttrSupportTier::Unsupported
+    {
+        return HttpResponse::error_json_reason(
+            409,
+            "BOARD_CAPABILITY_UNSUPPORTED",
+            "当前主板硬件不支持 FTTR 从光猫控制",
+            request_id,
+            "fttr_unsupported_on_board",
+        );
+    }
+
     let live = is_live_openwrt_sysroot(sysroot);
     let (exit_code, status_str, output) = if live {
-        if name == "ttyd" {
-            let ttyd_ref = find_live_uci_section_ref("ttyd", "ttyd", |_| true)
-                .unwrap_or_else(|| "ttyd.@ttyd[0]".to_string());
-            if matches!(action, "start" | "restart" | "enable") {
-                let _ = uci_set(&format!("{ttyd_ref}.enable"), "1");
-                let _ = run_uci_cmd(&["commit", "ttyd"]);
-            } else if matches!(action, "stop" | "disable") {
-                let _ = uci_set(&format!("{ttyd_ref}.enable"), "0");
-                let _ = run_uci_cmd(&["commit", "ttyd"]);
-            }
-        }
         let script_str = script.to_string_lossy().to_string();
-        match crate::live_hw::run_cmd_capture_timeout(&script_str, &[action], 8000) {
-            Ok((code, out, err)) => {
-                let merged = if err.trim().is_empty() {
-                    out
-                } else if out.trim().is_empty() {
-                    err
-                } else {
-                    format!("{}\n{}", out.trim_end(), err.trim_end())
-                };
-                (code, if code == 0 { "ok" } else { "failed" }, merged)
+        if matches!(action, "on" | "off") {
+            apply_optional_plugin_toggle_live(name, action == "on", &script_str)
+        } else {
+            if name == "ttyd" {
+                let ttyd_ref = find_live_uci_section_ref("ttyd", "ttyd", |_| true)
+                    .unwrap_or_else(|| "ttyd.@ttyd[0]".to_string());
+                if matches!(action, "start" | "restart" | "enable") {
+                    let _ = uci_set(&format!("{ttyd_ref}.enable"), "1");
+                    let _ = run_uci_cmd(&["commit", "ttyd"]);
+                } else if matches!(action, "stop" | "disable") {
+                    let _ = uci_set(&format!("{ttyd_ref}.enable"), "0");
+                    let _ = run_uci_cmd(&["commit", "ttyd"]);
+                }
             }
-            Err(e) => (-1, "failed", e),
+            match crate::live_hw::run_cmd_capture_timeout(&script_str, &[action], 8000) {
+                Ok((code, out, err)) => {
+                    (code, if code == 0 { "ok" } else { "failed" }, merge_cmd_output(out, err))
+                }
+                Err(e) => (-1, "failed", e),
+            }
         }
     } else {
         (0, "accepted", String::new())
@@ -4927,7 +5236,7 @@ pub fn handle_system_power_action(
 
 // ============================================================================
 // Manual Local Firmware Upload, `sysupgrade --test`, and Safe Flash
-// (`/api/v2/system/ota/upload`, `/api/v2/system/ota/flash`)
+// (`/api/system/ota/upload`, `/api/system/ota/flash`)
 // ============================================================================
 
 const OTA_UPLOAD_MAX_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
@@ -5461,7 +5770,7 @@ fn ota_flash_impl(
     HttpResponse::json(200, w.into_string())
 }
 
-/// `POST /api/v2/system/ota/upload?offset=<n>&total=<n>&filename=<name>&final=<0|1>`
+/// `POST /api/system/ota/upload?offset=<n>&total=<n>&filename=<name>&final=<0|1>`
 pub fn handle_system_ota_upload(
     req: &HttpRequest,
     board: &BoardCapabilities,
@@ -5477,12 +5786,12 @@ pub fn handle_system_ota_upload(
     )
 }
 
-/// `DELETE /api/v2/system/ota/upload`
+/// `DELETE /api/system/ota/upload`
 pub fn handle_system_ota_upload_clear(request_id: &str) -> HttpResponse {
     ota_upload_clear_impl(request_id, Path::new("/tmp"))
 }
 
-/// `POST /api/v2/system/ota/flash`
+/// `POST /api/system/ota/flash`
 pub fn handle_system_ota_flash(
     req: &HttpRequest,
     board: &BoardCapabilities,
@@ -5501,7 +5810,7 @@ pub fn handle_system_ota_flash(
 
 // ============================================================================
 // Full OpenWrt `.tar.gz` System Backup & Upload Restore
-// (`GET /api/v2/system/backup/archive`, `POST /api/v2/system/backup/restore`)
+// (`GET /api/system/backup/archive`, `POST /api/system/backup/restore`)
 // ============================================================================
 
 const BACKUP_ARCHIVE_TMP_NAME: &str = "ferro-backup.tar.gz";
@@ -5804,7 +6113,7 @@ fn backup_restore_impl(
     HttpResponse::json(200, w.into_string())
 }
 
-/// `GET /api/v2/system/backup/archive`
+/// `GET /api/system/backup/archive`
 pub fn handle_system_backup_archive(
     _board: &BoardCapabilities,
     request_id: &str,
@@ -5812,7 +6121,7 @@ pub fn handle_system_backup_archive(
     backup_archive_impl(request_id, Path::new("/tmp"), run_live_sysupgrade_backup)
 }
 
-/// `POST /api/v2/system/backup/restore`
+/// `POST /api/system/backup/restore`
 pub fn handle_system_backup_restore(
     req: &HttpRequest,
     board: &BoardCapabilities,
@@ -5892,7 +6201,7 @@ mod tests {
 
         let board = BoardCapabilities::g100s_17n3();
 
-        // 1. Real `/etc/rc.d/S*<name>` detection for `GET /api/v2/system/services`
+        // 1. Real `/etc/rc.d/S*<name>` detection for `GET /api/system/services`
         fs::write(sysroot.join("etc/init.d/dnsmasq"), "#!/bin/sh\n").unwrap();
         fs::write(sysroot.join("etc/init.d/dropbear"), "#!/bin/sh\n").unwrap();
         fs::write(sysroot.join("etc/rc.d/S19dnsmasq"), "").unwrap();
@@ -5904,7 +6213,7 @@ mod tests {
 
         // 2. Firewall defaults + zone edit + invalid policy rejection
         let fw_bad = handle_security_firewall_post(
-            &make_post("/api/v2/security/firewall", r#"{"input":"ALLOW"}"#),
+            &make_post("/api/security/firewall", r#"{"input":"ALLOW"}"#),
             &state,
             &board,
             "req-1",
@@ -5912,7 +6221,7 @@ mod tests {
         assert_eq!(fw_bad.status, 400);
         let fw_zone = handle_security_firewall_post(
             &make_post(
-                "/api/v2/security/firewall",
+                "/api/security/firewall",
                 r#"{"action":"edit_zone","zone":"wan","input":"DROP","masq":true}"#,
             ),
             &state,
@@ -5925,7 +6234,7 @@ mod tests {
         // 3. NAT add/edit/delete & Rules add/delete
         let nat_add = handle_security_nat_post(
             &make_post(
-                "/api/v2/security/nat",
+                "/api/security/nat",
                 r#"{"action":"add","name":"web","proto":"tcp","src_dport":"8443","dest_ip":"192.168.10.20","dest_port":"443"}"#,
             ),
             &state,
@@ -5934,7 +6243,7 @@ mod tests {
         );
         assert_eq!(nat_add.status, 200);
         let nat_del = handle_security_nat_post(
-            &make_post("/api/v2/security/nat", r#"{"action":"delete","name":"web"}"#),
+            &make_post("/api/security/nat", r#"{"action":"delete","name":"web"}"#),
             &state,
             &board,
             "req-4",
@@ -5944,7 +6253,7 @@ mod tests {
 
         let rule_add = handle_security_rules_mut(
             &make_post(
-                "/api/v2/security/rules",
+                "/api/security/rules",
                 r#"{"action":"add","name":"allow-wg","src":"wan","proto":"udp","dest_port":"51820","target":"ACCEPT"}"#,
             ),
             &state,
@@ -5957,7 +6266,7 @@ mod tests {
         // 4. DHCP static add/edit/delete + pool edit + invalid MAC rejection
         let dhcp_bad = handle_services_dhcp_post(
             &make_post(
-                "/api/v2/services/dhcp",
+                "/api/services/dhcp",
                 r#"{"action":"add_static","mac":"not-a-mac","ip":"192.168.10.50"}"#,
             ),
             &state,
@@ -5967,7 +6276,7 @@ mod tests {
         assert_eq!(dhcp_bad.status, 400);
         let dhcp_ok = handle_services_dhcp_post(
             &make_post(
-                "/api/v2/services/dhcp",
+                "/api/services/dhcp",
                 r#"{"action":"add_static","name":"nas","mac":"aa:bb:cc:dd:ee:01","ip":"192.168.10.50"}"#,
             ),
             &state,
@@ -5977,7 +6286,7 @@ mod tests {
         assert_eq!(dhcp_ok.status, 200);
         let dhcp_pool = handle_services_dhcp_post(
             &make_post(
-                "/api/v2/services/dhcp",
+                "/api/services/dhcp",
                 r#"{"action":"edit_pool","name":"lan","start":"100","limit":"150","leasetime":"12h"}"#,
             ),
             &state,
@@ -5989,7 +6298,7 @@ mod tests {
         // 5. DNS servers array + quoted cachesize + custom host
         let dns_set = handle_services_dns_post(
             &make_post(
-                "/api/v2/services/dns",
+                "/api/services/dns",
                 r#"{"cachesize":"8000","rebind_protection":true,"servers":["223.5.5.5","119.29.29.29"]}"#,
             ),
             &state,
@@ -5999,7 +6308,7 @@ mod tests {
         assert_eq!(dns_set.status, 200);
         let dns_host = handle_services_dns_post(
             &make_post(
-                "/api/v2/services/dns",
+                "/api/services/dns",
                 r#"{"action":"add_host","domain":"nas.lan","ip":"192.168.10.50"}"#,
             ),
             &state,
@@ -6011,7 +6320,7 @@ mod tests {
         // 6. Routes CIDR split + dual target/destination fields + DDNS dual services/entries
         let rt_add = handle_services_routes_post(
             &make_post(
-                "/api/v2/services/routes",
+                "/api/services/routes",
                 r#"{"action":"add_route","interface":"lan","target":"10.20.0.0/24","gateway":"192.168.10.2"}"#,
             ),
             &state,
@@ -6031,7 +6340,7 @@ mod tests {
 
         // 7. Access settings validation + SSH key add/delete + System general + Power action RESET
         let acc_bad = handle_security_access_post(
-            &make_post("/api/v2/security/access", r#"{"action":"save_settings","port":70000}"#),
+            &make_post("/api/security/access", r#"{"action":"save_settings","port":70000}"#),
             Some(&sysroot),
             &board,
             "req-12",
@@ -6039,7 +6348,7 @@ mod tests {
         assert_eq!(acc_bad.status, 400);
         let acc_ok = handle_security_access_post(
             &make_post(
-                "/api/v2/security/access",
+                "/api/security/access",
                 r#"{"action":"save_settings","port":2222,"password_auth":false,"redirect_https":true}"#,
             ),
             Some(&sysroot),
@@ -6050,7 +6359,7 @@ mod tests {
 
         let sys_ok = handle_system_general_post(
             &make_post(
-                "/api/v2/system/general",
+                "/api/system/general",
                 r#"{"hostname":"Ferro-G100S","timezone":"CST-8","zonename":"Asia/Shanghai"}"#,
             ),
             &state,
@@ -6061,7 +6370,7 @@ mod tests {
 
         let reset_ok = handle_system_power_action(
             "factory-reset",
-            &make_post("/api/v2/system/factory-reset", r#"{"confirm_phrase":"RESET"}"#),
+            &make_post("/api/system/factory-reset", r#"{"confirm_phrase":"RESET"}"#),
             &board,
             "req-15",
         );
@@ -6122,7 +6431,7 @@ mod tests {
         // Over 1200 MHz ceiling MUST fail with 400
         let over_max = handle_system_general_post(
             &make_post(
-                "/api/v2/system/general",
+                "/api/system/general",
                 r#"{"action":"set_cpufreq","governor":"performance","min_freq_khz":688128,"max_freq_khz":1300000}"#,
             ),
             &state,
@@ -6135,7 +6444,7 @@ mod tests {
         // min > max MUST fail with 400
         let bad_range = handle_system_general_post(
             &make_post(
-                "/api/v2/system/general",
+                "/api/system/general",
                 r#"{"action":"set_cpufreq","governor":"schedutil","min_freq_khz":1100000,"max_freq_khz":900000}"#,
             ),
             &state,
@@ -6147,7 +6456,7 @@ mod tests {
         // Unknown governor MUST fail with 400
         let bad_gov = handle_system_general_post(
             &make_post(
-                "/api/v2/system/general",
+                "/api/system/general",
                 r#"{"action":"set_cpufreq","governor":"turbo","min_freq_khz":500000,"max_freq_khz":1200000}"#,
             ),
             &state,
@@ -6159,7 +6468,7 @@ mod tests {
         // Valid request MUST succeed and return updated cpufreq snapshot
         let ok_resp = handle_system_general_post(
             &make_post(
-                "/api/v2/system/general",
+                "/api/system/general",
                 r#"{"action":"set_cpufreq","governor":"schedutil","min_freq_khz":500000,"max_freq_khz":1200000}"#,
             ),
             &state,
@@ -6190,8 +6499,8 @@ mod tests {
 
         let make_chunk = |query: &str, data: Vec<u8>| HttpRequest {
             method: "POST".to_string(),
-            target: format!("/api/v2/system/ota/upload?{query}"),
-            path: "/api/v2/system/ota/upload".to_string(),
+            target: format!("/api/system/ota/upload?{query}"),
+            path: "/api/system/ota/upload".to_string(),
             query: query.to_string(),
             headers: BTreeMap::new(),
             body: data,
@@ -6308,7 +6617,7 @@ mod tests {
         // 5. Flash rejects mismatched SHA-256 (409)
         let bad_sha = ota_flash_impl(
             &make_post(
-                "/api/v2/system/ota/flash",
+                "/api/system/ota/flash",
                 &format!(r#"{{"expected_sha256":"{}","keep_config":true}}"#, "0".repeat(64)),
             ),
             &board,
@@ -6322,7 +6631,7 @@ mod tests {
         // 6. Flash rejects when sysupgrade --test fails (anti-brick redline, 409)
         let bad_compat = ota_flash_impl(
             &make_post(
-                "/api/v2/system/ota/flash",
+                "/api/system/ota/flash",
                 &format!(r#"{{"expected_sha256":"{expected_sha}","keep_config":true}}"#),
             ),
             &board,
@@ -6337,7 +6646,7 @@ mod tests {
         // 7. Flash succeeds when SHA-256 & sysupgrade --test both pass
         let ok_flash = ota_flash_impl(
             &make_post(
-                "/api/v2/system/ota/flash",
+                "/api/system/ota/flash",
                 &format!(r#"{{"expected_sha256":"{expected_sha}","keep_config":false}}"#),
             ),
             &board,
@@ -6392,7 +6701,7 @@ mod tests {
         assert_eq!(power_action_shell_cmd("factory-reset", &ro_board), None);
         let ro_reset = handle_system_power_action(
             "factory-reset",
-            &make_post("/api/v2/system/factory-reset", r#"{"confirm_phrase":"RESET"}"#),
+            &make_post("/api/system/factory-reset", r#"{"confirm_phrase":"RESET"}"#),
             &ro_board,
             "rst-ro",
         );
@@ -6461,8 +6770,8 @@ mod tests {
         // 4. Reject non-gzip payload (400), empty payload (400), and read-only NAND board (403)
         let mk_restore = |bytes: Vec<u8>| HttpRequest {
             method: "POST".to_string(),
-            target: "/api/v2/system/backup/restore".to_string(),
-            path: "/api/v2/system/backup/restore".to_string(),
+            target: "/api/system/backup/restore".to_string(),
+            path: "/api/system/backup/restore".to_string(),
             query: String::new(),
             headers: BTreeMap::new(),
             body: bytes,
@@ -6546,11 +6855,11 @@ mod tests {
         fs::create_dir_all(&state).unwrap();
         let board = BoardCapabilities::g100s_17n3();
 
-        // 1. DMZ host (`GET/POST /api/v2/security/nat`)
+        // 1. DMZ host (`GET/POST /api/security/nat`)
         assert_eq!(
             handle_security_nat_post(
                 &make_post(
-                    "/api/v2/security/nat",
+                    "/api/security/nat",
                     r#"{"action":"set_dmz","enabled":true,"dest_ip":"not-an-ip"}"#,
                 ),
                 &state,
@@ -6562,7 +6871,7 @@ mod tests {
         );
         let dmz_ok = handle_security_nat_post(
             &make_post(
-                "/api/v2/security/nat",
+                "/api/security/nat",
                 r#"{"action":"set_dmz","enabled":true,"dest_ip":"192.168.10.88","src_zone":"wan"}"#,
             ),
             &state,
@@ -6577,7 +6886,7 @@ mod tests {
             "{nat_body}"
         );
 
-        // 2. Firewall SNAT (`GET/POST /api/v2/security/firewall`)
+        // 2. Firewall SNAT (`GET/POST /api/security/firewall`)
         fs::write(
             sysroot.join("etc/config/firewall"),
             "config defaults\n\toption input 'ACCEPT'\n\nconfig nat 'snat_lab'\n\toption name 'Lab SNAT'\n\toption src 'wan'\n\toption proto 'all'\n\toption src_ip '192.168.10.0/24'\n\toption target 'SNAT'\n\toption snat_ip '203.0.113.10'\n\toption snat_port '10000-20000'\n\toption enabled '1'\n",
@@ -6590,7 +6899,7 @@ mod tests {
         assert_eq!(
             handle_security_firewall_post(
                 &make_post(
-                    "/api/v2/security/firewall",
+                    "/api/security/firewall",
                     r#"{"action":"add_snat","name":"bad","src":"wan","target":"SNAT","snat_ip":"bad"}"#,
                 ),
                 &state,
@@ -6602,7 +6911,7 @@ mod tests {
         );
         let snat_add = handle_security_firewall_post(
             &make_post(
-                "/api/v2/security/firewall",
+                "/api/security/firewall",
                 r#"{"action":"add_snat","name":"office_snat","src":"wan","src_ip":"192.168.10.0/24","target":"SNAT","snat_ip":"198.51.100.7","snat_port":"20000-30000","enabled":true}"#,
             ),
             &state,
@@ -6613,7 +6922,7 @@ mod tests {
         assert!(resp_body(&snat_add).contains(r#""snat_count":1"#));
         let snat_del = handle_security_firewall_post(
             &make_post(
-                "/api/v2/security/firewall",
+                "/api/security/firewall",
                 r#"{"action":"del_snat","name":"office_snat"}"#,
             ),
             &state,
@@ -6623,7 +6932,7 @@ mod tests {
         assert_eq!(snat_del.status, 200);
         assert!(resp_body(&snat_del).contains(r#""snat_count":0"#));
 
-        // 3. IPv6 static routes `route6` (`GET/POST /api/v2/services/routes` + `GET /api/v2/services/lan`)
+        // 3. IPv6 static routes `route6` (`GET/POST /api/services/routes` + `GET /api/services/lan`)
         fs::write(
             sysroot.join("etc/config/network"),
             "config interface 'lan'\n\toption ipaddr '192.168.10.1'\n\nconfig route6 'r6_uci'\n\toption interface 'lan'\n\toption target '2001:db8:1::/64'\n\toption gateway 'fe80::1'\n\toption metric '50'\n",
@@ -6632,7 +6941,7 @@ mod tests {
         assert_eq!(
             handle_services_routes_post(
                 &make_post(
-                    "/api/v2/services/routes",
+                    "/api/services/routes",
                     r#"{"action":"add_route6","interface":"lan","target":"not-v6"}"#,
                 ),
                 &state,
@@ -6644,7 +6953,7 @@ mod tests {
         );
         let r6_add = handle_services_routes_post(
             &make_post(
-                "/api/v2/services/routes",
+                "/api/services/routes",
                 r#"{"action":"add_route6","interface":"lan","target":"2001:db8:2::/64","gateway":"fe80::2","metric":100}"#,
             ),
             &state,
@@ -6661,7 +6970,7 @@ mod tests {
         assert!(lan_get.contains("2001:db8:1::/64"), "{lan_get}");
         let r6_del = handle_services_routes_post(
             &make_post(
-                "/api/v2/services/routes",
+                "/api/services/routes",
                 r#"{"action":"delete_route6","target":"2001:db8:2::/64"}"#,
             ),
             &state,
@@ -6671,7 +6980,7 @@ mod tests {
         assert_eq!(r6_del.status, 200);
         assert!(resp_body(&r6_del).contains(r#""staged_count":0"#));
 
-        // 4. DHCPv6 / RA / NDP fine-grained options (`GET/POST /api/v2/services/dhcp`)
+        // 4. DHCPv6 / RA / NDP fine-grained options (`GET/POST /api/services/dhcp`)
         fs::write(
             sysroot.join("etc/config/dhcp"),
             "config dhcp 'lan'\n\toption interface 'lan'\n\toption dhcpv6 'server'\n\toption ra 'server'\n\toption ra_slaac '1'\n\tlist ra_flags 'managed-config'\n\toption ndp 'disabled'\n\toption ra_default '0'\n",
@@ -6680,7 +6989,7 @@ mod tests {
         assert_eq!(
             handle_services_dhcp_post(
                 &make_post(
-                    "/api/v2/services/dhcp",
+                    "/api/services/dhcp",
                     r#"{"action":"edit_pool","name":"lan","ndp":"bogus"}"#,
                 ),
                 &state,
@@ -6692,7 +7001,7 @@ mod tests {
         );
         let dhcp_edit = handle_services_dhcp_post(
             &make_post(
-                "/api/v2/services/dhcp",
+                "/api/services/dhcp",
                 r#"{"action":"edit_pool","name":"lan","ra_slaac":false,"ra_flags":["managed-config","other-config"],"ndp":"hybrid","ra_default":"1"}"#,
             ),
             &state,
@@ -6724,7 +7033,7 @@ mod tests {
         );
         let svcs_off = resp_body(&handle_system_services_get(Some(&sysroot), &board));
         assert!(
-            svcs_off.contains(r#"{"name":"ttyd","protected_core":false,"enabled":false,"running":false}"#),
+            svcs_off.contains(r#"{"name":"ttyd","protected_core":false,"enabled":false,"running":false,"rss_kb":0}"#),
             "{svcs_off}"
         );
 
@@ -6736,6 +7045,11 @@ mod tests {
         .unwrap();
         fs::create_dir_all(sysroot.join("proc/5511")).unwrap();
         fs::write(sysroot.join("proc/5511/comm"), "ttyd\n").unwrap();
+        fs::write(
+            sysroot.join("proc/5511/status"),
+            "Name:\tttyd\nState:\tS (sleeping)\nVmRSS:\t   4096 kB\n",
+        )
+        .unwrap();
         let tools_on = resp_body(&handle_services_tools_get(Some(&sysroot), &state, &board));
         assert!(
             tools_on.contains(r#""ttyd":{"configured":true,"enabled":true,"running":true,"port":"7681""#),
@@ -6743,9 +7057,158 @@ mod tests {
         );
         let svcs_on = resp_body(&handle_system_services_get(Some(&sysroot), &board));
         assert!(
-            svcs_on.contains(r#"{"name":"ttyd","protected_core":false,"enabled":true,"running":true}"#),
+            svcs_on.contains(r#"{"name":"ttyd","protected_core":false,"enabled":true,"running":true,"rss_kb":4096}"#),
             "{svcs_on}"
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn optional_plugins_proc_rss_and_atomic_on_off_guards() {
+        let dir = tmp_dir("optional_plugins");
+        let sysroot = dir.join("sys");
+        fs::create_dir_all(sysroot.join("etc/init.d")).unwrap();
+        fs::create_dir_all(sysroot.join("etc/rc.d")).unwrap();
+        fs::create_dir_all(sysroot.join("etc/config")).unwrap();
+        fs::create_dir_all(sysroot.join("proc")).unwrap();
+
+        let board = BoardCapabilities::g100s_17n3();
+        let board_17n6 = BoardCapabilities::g100p_17n6();
+
+        for svc in [
+            "ferro-apid",
+            "dropbear",
+            "ddnsto",
+            "ttyd",
+            "swanctl",
+            "ksmbd",
+            "miniupnpd",
+            "usteer",
+            "zte-fttrd",
+            "sqm-npu",
+            "g100s-lowlat",
+            "ddns",
+        ] {
+            fs::write(sysroot.join(format!("etc/init.d/{svc}")), "#!/bin/sh\n").unwrap();
+        }
+        fs::write(sysroot.join("etc/rc.d/S99ddnsto"), "").unwrap();
+        fs::write(
+            sysroot.join("etc/config/ddnsto"),
+            "config ddnsto\n\toption enabled '0'\n",
+        )
+        .unwrap();
+
+        // Populate synthetic /proc entries:
+        // 1. ddnstod running (14128 kB)
+        fs::create_dir_all(sysroot.join("proc/101")).unwrap();
+        fs::write(sysroot.join("proc/101/comm"), "ddnstod\n").unwrap();
+        fs::write(
+            sysroot.join("proc/101/status"),
+            "Name:\tddnstod\nState:\tS (sleeping)\nVmRSS:\t  14128 kB\n",
+        )
+        .unwrap();
+        // 2. ksmbd.mountd multi-process summation (1200 + 800 = 2000 kB)
+        for (pid, rss) in [(102, 1200), (103, 800)] {
+            let p = sysroot.join(format!("proc/{pid}"));
+            fs::create_dir_all(&p).unwrap();
+            fs::write(p.join("comm"), "ksmbd.mountd\n").unwrap();
+            fs::write(p.join("status"), format!("State:\tS (sleeping)\nVmRSS:\t{rss} kB\n"))
+                .unwrap();
+        }
+        // 3. Truncated 15-char comm for sqm-npu-autorate + cmdline
+        fs::create_dir_all(sysroot.join("proc/104")).unwrap();
+        fs::write(sysroot.join("proc/104/comm"), "sqm-npu-autorat\n").unwrap();
+        fs::write(sysroot.join("proc/104/cmdline"), b"/usr/sbin/sqm-npu-autorate\0--policy-guard\0").unwrap();
+        fs::write(sysroot.join("proc/104/status"), "State:\tS (sleeping)\nVmRSS:\t1536 kB\n").unwrap();
+        // 4. Shell-wrapped dynamic_dns_updater.sh
+        fs::create_dir_all(sysroot.join("proc/105")).unwrap();
+        fs::write(sysroot.join("proc/105/comm"), "sh\n").unwrap();
+        fs::write(
+            sysroot.join("proc/105/cmdline"),
+            b"/bin/sh\0/usr/lib/ddns/dynamic_dns_updater.sh\0-v\00\0",
+        )
+        .unwrap();
+        fs::write(sysroot.join("proc/105/status"), "State:\tS (sleeping)\nVmRSS:\t920 kB\n").unwrap();
+        // 5. Zombie usteerd MUST be ignored (running=false, rss_kb=0)
+        fs::create_dir_all(sysroot.join("proc/106")).unwrap();
+        fs::write(sysroot.join("proc/106/comm"), "usteerd\n").unwrap();
+        fs::write(sysroot.join("proc/106/status"), "State:\tZ (zombie)\nVmRSS:\t512 kB\n").unwrap();
+
+        let body = resp_body(&handle_system_services_get(Some(&sysroot), &board));
+        assert!(
+            body.contains(r#"{"name":"ddnsto","protected_core":false,"enabled":false,"running":true,"rss_kb":14128}"#),
+            "{body}"
+        );
+        assert!(
+            body.contains(r#"{"name":"ksmbd","protected_core":false,"enabled":false,"running":true,"rss_kb":2000}"#),
+            "{body}"
+        );
+        assert!(
+            body.contains(r#"{"name":"sqm-npu","protected_core":false,"enabled":false,"running":true,"rss_kb":1536}"#),
+            "{body}"
+        );
+        assert!(
+            body.contains(r#"{"name":"ddns","protected_core":false,"enabled":false,"running":true,"rss_kb":920}"#),
+            "{body}"
+        );
+        assert!(
+            body.contains(r#"{"name":"usteer","protected_core":false,"enabled":false,"running":false,"rss_kb":0}"#),
+            "{body}"
+        );
+        assert!(
+            body.contains(r#"{"name":"swanctl","protected_core":false,"enabled":false,"running":false,"rss_kb":0}"#),
+            "{body}"
+        );
+
+        // Protected core services strictly reject `off` with 409 AUTHORITY_VIOLATION
+        for core in ["ferro-apid", "dropbear"] {
+            let r = handle_system_service_action(core, "off", Some(&sysroot), &board, "req-core");
+            assert_eq!(r.status, 409, "{core}");
+            assert!(resp_body(&r).contains("AUTHORITY_VIOLATION"));
+        }
+
+        // `ddnsto` `on` without token is rejected with 400 + Chinese guidance
+        let no_tok = handle_system_service_action("ddnsto", "on", Some(&sysroot), &board, "req-nt");
+        assert_eq!(no_tok.status, 400);
+        let no_tok_body = resp_body(&no_tok);
+        assert!(no_tok_body.contains("Token"), "{no_tok_body}");
+        assert!(no_tok_body.contains("ddnsto_token_missing"), "{no_tok_body}");
+
+        // `ddnsto` `off` without token is still allowed
+        let off_ok = handle_system_service_action("ddnsto", "off", Some(&sysroot), &board, "req-off");
+        assert_eq!(off_ok.status, 200);
+
+        // Once token is configured, `ddnsto` `on` succeeds
+        fs::write(
+            sysroot.join("etc/config/ddnsto"),
+            "config ddnsto\n\toption enabled '0'\n\toption token 'tok-test-12345'\n",
+        )
+        .unwrap();
+        let on_ok = handle_system_service_action("ddnsto", "on", Some(&sysroot), &board, "req-on");
+        assert_eq!(on_ok.status, 200);
+
+        // `zte-fttrd` `on` on 17N6 rejected (409), allowed on 17N3
+        let fttr_17n6 =
+            handle_system_service_action("zte-fttrd", "on", Some(&sysroot), &board_17n6, "req-f6");
+        assert_eq!(fttr_17n6.status, 409);
+        let fttr_17n3 =
+            handle_system_service_action("zte-fttrd", "on", Some(&sysroot), &board, "req-f3");
+        assert_eq!(fttr_17n3.status, 200);
+
+        // Remaining optional plugins accept atomic `on` and `off`
+        for svc in ["ttyd", "swanctl", "ksmbd", "miniupnpd", "usteer", "sqm-npu", "g100s-lowlat", "ddns"] {
+            assert_eq!(
+                handle_system_service_action(svc, "on", Some(&sysroot), &board, "req-p-on").status,
+                200,
+                "{svc} on"
+            );
+            assert_eq!(
+                handle_system_service_action(svc, "off", Some(&sysroot), &board, "req-p-off").status,
+                200,
+                "{svc} off"
+            );
+        }
 
         let _ = fs::remove_dir_all(&dir);
     }

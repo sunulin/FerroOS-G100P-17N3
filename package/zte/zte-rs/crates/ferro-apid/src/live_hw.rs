@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -928,7 +928,16 @@ struct WanCand {
 
 fn wan_cand_better(a: &WanCand, b: &WanCand) -> bool {
     if a.kind == 0 && b.kind == 0 {
-        return a.legacy_rank > b.legacy_rank;
+        if a.has_default != b.has_default {
+            return a.has_default;
+        }
+        if a.has_default && a.route_metric != b.route_metric {
+            return a.route_metric < b.route_metric;
+        }
+        if a.legacy_rank != b.legacy_rank {
+            return a.legacy_rank > b.legacy_rank;
+        }
+        return a.name < b.name;
     }
     if a.kind != 0 && b.kind != 0 {
         if a.up != b.up {
@@ -1096,113 +1105,268 @@ impl HomeWanRateState {
     }
 }
 
-fn read_home_wan(snap: Option<&zte_pon_shm>, now_ms: u64) -> (String, bool, bool, u64, u64, u64, u64, Option<f64>) {
+fn is_excluded_non_wan_dev(name: &str) -> bool {
+    name.is_empty()
+        || name == "lo"
+        || name == "eth0"
+        || name == "br-lan"
+        || name.starts_with("br-")
+        || name.starts_with("xfrm")
+        || name.starts_with("wg")
+        || name.starts_with("tun")
+        || name.starts_with("tap")
+        || name.starts_with("docker")
+        || name.starts_with("veth")
+        || name.starts_with("fttr")
+        || name.starts_with("zte-mld")
+        || name.starts_with("wlan")
+        || name.starts_with("phy")
+        || name.starts_with("ra")
+        || name.starts_with("apcli")
+}
+
+fn unquote_uci_tok(tok: &str) -> &str {
+    let t = tok.trim();
+    if t.len() >= 2
+        && ((t.starts_with('\'') && t.ends_with('\''))
+            || (t.starts_with('"') && t.ends_with('"')))
+    {
+        &t[1..t.len() - 1]
+    } else {
+        t
+    }
+}
+
+/// Parse configured WAN devices (`option`/`list` `device` or `ifname`) from `/etc/config/network`
+/// across `config interface 'wan'` (and numbered/suffixed WAN sections such as `wan6`, `wan1`).
+fn parse_uci_wan_devices(network_uci: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut in_wan = false;
+    let mut sec_disabled = false;
+    let mut sec_devs: Vec<String> = Vec::new();
+
+    let flush = |in_wan: bool, sec_disabled: bool, sec_devs: &mut Vec<String>, out: &mut Vec<String>| {
+        if in_wan && !sec_disabled {
+            for d in sec_devs.drain(..) {
+                if !out.iter().any(|e| e == &d) {
+                    out.push(d);
+                }
+            }
+        } else {
+            sec_devs.clear();
+        }
+    };
+
+    for raw_line in network_uci.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.split_ascii_whitespace();
+        let Some(kw) = parts.next() else {
+            continue;
+        };
+        if kw == "config" {
+            flush(in_wan, sec_disabled, &mut sec_devs, &mut out);
+            in_wan = false;
+            sec_disabled = false;
+            let stype = parts.next().map(unquote_uci_tok).unwrap_or("");
+            let sname = parts.next().map(unquote_uci_tok).unwrap_or("");
+            if stype == "interface"
+                && (sname == "wan"
+                    || sname.starts_with("wan_")
+                    || (sname.starts_with("wan")
+                        && sname[3..].chars().all(|c| c.is_ascii_digit())))
+            {
+                in_wan = true;
+            }
+            continue;
+        }
+        if !in_wan || (kw != "option" && kw != "list") {
+            continue;
+        }
+        let Some(key_raw) = parts.next() else {
+            continue;
+        };
+        let key = unquote_uci_tok(key_raw);
+        let rest_start = line
+            .find(key_raw)
+            .map(|p| p + key_raw.len())
+            .unwrap_or(line.len());
+        let val_raw = line[rest_start..].trim();
+        let val = unquote_uci_tok(val_raw);
+        if key == "disabled" && matches!(val, "1" | "true" | "yes" | "on") {
+            sec_disabled = true;
+        } else if key == "device" || key == "ifname" {
+            for tok in val.split_ascii_whitespace() {
+                let dev = unquote_uci_tok(tok);
+                if !dev.is_empty() && !dev.starts_with('@') && !is_excluded_non_wan_dev(dev) {
+                    sec_devs.push(dev.to_string());
+                }
+            }
+        }
+    }
+    flush(in_wan, sec_disabled, &mut sec_devs, &mut out);
+    out
+}
+
+/// Scan `/proc/net/route` and return `(iface -> best_metric)` for all active IPv4 default routes.
+fn parse_default_route_devs(rt_text: &str) -> BTreeMap<String, u32> {
+    let mut out: BTreeMap<String, u32> = BTreeMap::new();
+    for line in rt_text.lines().skip(1) {
+        let toks: Vec<&str> = line.split_ascii_whitespace().collect();
+        if toks.len() < 8 {
+            continue;
+        }
+        let dest = u64::from_str_radix(toks[1], 16).unwrap_or(1);
+        let flags = u64::from_str_radix(toks[3], 16).unwrap_or(0);
+        let metric = toks[6].parse::<u32>().unwrap_or(u32::MAX);
+        let mask = u64::from_str_radix(toks[7], 16).unwrap_or(1);
+        if dest != 0 || mask != 0 || (flags & 0x1) == 0 {
+            continue;
+        }
+        let dev = toks[0];
+        if dev.is_empty() {
+            continue;
+        }
+        out.entry(dev.to_string())
+            .and_modify(|m| {
+                if metric < *m {
+                    *m = metric;
+                }
+            })
+            .or_insert(metric);
+    }
+    out
+}
+
+/// Identify a real physical / configured non-PON WAN interface (e.g. 2.5G `lan1`, `lan1.100`,
+/// `wan`, `usb0`, `eth1`) while excluding internal DSA conduit `eth0` and non-WAN bridges/tunnels.
+fn is_physical_wan(
+    name: &str,
+    uci_wan_devs: &[String],
+    default_routes: &BTreeMap<String, u32>,
+) -> bool {
+    if is_excluded_non_wan_dev(name)
+        || name == "pon"
+        || name.starts_with("pon.")
+        || name == "pppoe-wan"
+        || name.starts_with("pppoe-mdial")
+        || name.starts_with("mdial")
+    {
+        return false;
+    }
+    uci_wan_devs.iter().any(|d| d == name) || default_routes.contains_key(name)
+}
+
+fn select_home_wan_cand(
+    dev_text: &str,
+    route_text: &str,
+    network_uci: &str,
+    is_up_fn: impl Fn(&str) -> bool,
+) -> Option<WanCand> {
+    let uci_wan_devs = parse_uci_wan_devices(network_uci);
+    let default_routes = parse_default_route_devs(route_text);
     let mut cands: Vec<WanCand> = Vec::new();
     let mut has_logical = false;
 
-    if let Ok(dev_text) = fs::read_to_string("/proc/net/dev") {
-        for line in dev_text.lines() {
-            let Some((left, right)) = line.split_once(':') else {
-                continue;
-            };
-            let name = left.trim();
-            if name.is_empty() || cands.len() >= 24 {
-                continue;
+    for line in dev_text.lines() {
+        let Some((left, right)) = line.split_once(':') else {
+            continue;
+        };
+        let name = left.trim();
+        if name.is_empty() || cands.len() >= 24 {
+            continue;
+        }
+        let phys_wan = is_physical_wan(name, &uci_wan_devs, &default_routes);
+        let (kind, dial_idx) = if name == "pppoe-wan" {
+            (1u8, 0u32)
+        } else if let Some(d) = name.strip_prefix("pppoe-mdial") {
+            match d.parse::<u32>() {
+                Ok(idx) => (3u8, idx),
+                Err(_) => continue,
             }
-            let (kind, dial_idx) = if name == "pppoe-wan" {
-                (1u8, 0u32)
-            } else if let Some(d) = name.strip_prefix("pppoe-mdial") {
-                match d.parse::<u32>() {
-                    Ok(idx) => (3u8, idx),
-                    Err(_) => continue,
-                }
-            } else if let Some(d) = name.strip_prefix("mdial") {
-                match d.parse::<u32>() {
-                    Ok(idx) => (2u8, idx),
-                    Err(_) => continue,
-                }
-            } else if name.starts_with("pon.") || name == "pon" || name == "eth0" {
-                (0u8, 0u32)
-            } else {
-                continue;
-            };
+        } else if let Some(d) = name.strip_prefix("mdial") {
+            match d.parse::<u32>() {
+                Ok(idx) => (2u8, idx),
+                Err(_) => continue,
+            }
+        } else if phys_wan || name.starts_with("pon.") || name == "pon" || name == "eth0" {
+            (0u8, 0u32)
+        } else {
+            continue;
+        };
 
-            let nums: Vec<u64> = right
-                .split_ascii_whitespace()
-                .filter_map(|t| t.parse::<u64>().ok())
-                .collect();
-            if nums.len() < 9 {
-                continue;
-            }
-            let up = netdev_is_up(name, true);
-            let legacy_rank = if kind == 0 {
-                if name.starts_with("pon.") {
-                    if up { 6 } else { 2 }
-                } else if name == "pon" {
-                    if up { 5 } else { 1 }
-                } else if up {
-                    4
-                } else {
-                    0
-                }
+        let nums: Vec<u64> = right
+            .split_ascii_whitespace()
+            .filter_map(|t| t.parse::<u64>().ok())
+            .collect();
+        if nums.len() < 9 {
+            continue;
+        }
+        let up = is_up_fn(name);
+        let legacy_rank = if kind == 0 {
+            if phys_wan {
+                if up { 8 } else { 5 }
+            } else if name.starts_with("pon.") {
+                if up { 7 } else { 2 }
+            } else if name == "pon" {
+                if up { 6 } else { 1 }
+            } else if up {
+                4
             } else {
-                has_logical = true;
                 0
-            };
-            cands.push(WanCand {
-                name: name.to_string(),
-                rx_bytes: nums[0],
-                tx_bytes: nums[8],
-                route_metric: u32::MAX,
-                dial_idx,
-                kind,
-                legacy_rank,
-                up,
-                has_default: false,
-            });
-        }
-    }
-
-    if !cands.is_empty() {
-        if let Ok(rt_text) = fs::read_to_string("/proc/net/route") {
-            for line in rt_text.lines().skip(1) {
-                let toks: Vec<&str> = line.split_ascii_whitespace().collect();
-                if toks.len() < 8 {
-                    continue;
-                }
-                let dest = u64::from_str_radix(toks[1], 16).unwrap_or(1);
-                let flags = u64::from_str_radix(toks[3], 16).unwrap_or(0);
-                let metric = toks[6].parse::<u32>().unwrap_or(u32::MAX);
-                let mask = u64::from_str_radix(toks[7], 16).unwrap_or(1);
-                if dest != 0 || mask != 0 || (flags & 0x1) == 0 {
-                    continue;
-                }
-                if let Some(c) = cands.iter_mut().find(|c| c.name == toks[0]) {
-                    if !c.has_default || metric < c.route_metric {
-                        c.has_default = true;
-                        c.route_metric = metric;
-                    }
-                }
             }
-        }
+        } else {
+            has_logical = true;
+            0
+        };
+        let (has_default, route_metric) = match default_routes.get(name) {
+            Some(&m) => (true, m),
+            None => (false, u32::MAX),
+        };
+        cands.push(WanCand {
+            name: name.to_string(),
+            rx_bytes: nums[0],
+            tx_bytes: nums[8],
+            route_metric,
+            dial_idx,
+            kind,
+            legacy_rank,
+            up,
+            has_default,
+        });
     }
 
-    let mut best: Option<&WanCand> = None;
-    for c in &cands {
+    let mut best: Option<WanCand> = None;
+    for c in cands {
         if has_logical && c.kind == 0 {
             continue;
         }
-        if best.map_or(true, |b| wan_cand_better(c, b)) {
+        if best.as_ref().map_or(true, |b| wan_cand_better(&c, b)) {
             best = Some(c);
         }
     }
+    best
+}
 
-    let Some(b) = best else {
+fn read_home_wan(snap: Option<&zte_pon_shm>, now_ms: u64) -> (String, bool, bool, u64, u64, u64, u64, Option<f64>) {
+    let dev_text = fs::read_to_string("/proc/net/dev").unwrap_or_default();
+    let rt_text = fs::read_to_string("/proc/net/route").unwrap_or_default();
+    let network_uci = fs::read_to_string("/etc/config/network").unwrap_or_default();
+
+    let Some(b) = select_home_wan_cand(&dev_text, &rt_text, &network_uci, |n| netdev_is_up(n, true))
+    else {
         return (String::new(), false, false, 0, 0, 0, 0, read_autorate_rtt());
     };
     let (seed_rx, seed_tx) = snap
-        .filter(|s| s.ports[0].present != 0 && cstr_from_buf(&s.ports[0].name) == b.name)
-        .map(|s| (s.ports[0].rx_bps, s.ports[0].tx_bps))
+        .and_then(|s| {
+            let count = (s.port_count as usize).min(ZTE_PON_SHM_MAX_PORTS).max(1);
+            s.ports[..count]
+                .iter()
+                .find(|p| p.present != 0 && cstr_from_buf(&p.name) == b.name)
+                .map(|p| (p.rx_bps, p.tx_bps))
+        })
         .unwrap_or((0, 0));
 
     static RATE: OnceLock<Mutex<HomeWanRateState>> = OnceLock::new();
@@ -1213,7 +1377,7 @@ fn read_home_wan(snap: Option<&zte_pon_shm>, now_ms: u64) -> (String, bool, bool
         .sample(&b.name, b.rx_bytes, b.tx_bytes, now_ms, seed_rx, seed_tx);
 
     (
-        b.name.clone(),
+        b.name,
         b.up,
         b.has_default,
         b.rx_bytes,
@@ -2134,13 +2298,89 @@ pub fn fetch_lowlat_status_json(sysroot: Option<&Path>) -> Option<String> {
     })
 }
 
-/// Zero-fork in-process `zwrt-olt status` JSON (FTTR OLT UX3326S optical DDM & ONU registry).
+fn parse_zwrt_olt_state_json(raw: &str, proc_root_for_pid_check: Option<&Path>) -> Option<String> {
+    if raw.len() > 512 * 1024 || !is_valid_json_obj(raw) {
+        return None;
+    }
+    if extract_json_value_raw(raw, "running") != Some("true") {
+        return None;
+    }
+    if let Some(proc_root) = proc_root_for_pid_check {
+        if let Some(pid_raw) = extract_json_value_raw(raw, "pid") {
+            let pid = pid_raw.trim().parse::<u32>().ok()?;
+            if pid == 0 {
+                return None;
+            }
+            let pdir = proc_root.join(pid.to_string());
+            if !pdir.exists() {
+                return None;
+            }
+            if let Ok(st) = fs::read_to_string(pdir.join("status")) {
+                if st.lines().any(|l| {
+                    l.starts_with("State:") && l["State:".len()..].trim_start().starts_with('Z')
+                }) {
+                    return None;
+                }
+            }
+        }
+    }
+
+    let status_raw = extract_json_value_raw(raw, "status")?.trim();
+    if !is_valid_json_obj(status_raw) {
+        return None;
+    }
+    let inner = status_raw[1..status_raw.len() - 1].trim();
+    let mut out = String::with_capacity(raw.len() + 64);
+    out.push('{');
+    let mut has_fields = !inner.is_empty();
+    if has_fields {
+        out.push_str(inner);
+    }
+    for key in ["onus", "alarms", "diag", "policy"] {
+        if let Some(val) = extract_json_value_raw(raw, key) {
+            let vt = val.trim();
+            if !vt.is_empty() {
+                if has_fields {
+                    out.push(',');
+                }
+                out.push('"');
+                out.push_str(key);
+                out.push_str("\":");
+                out.push_str(vt);
+                has_fields = true;
+            }
+        }
+    }
+    out.push('}');
+    is_valid_json_obj(&out).then_some(out)
+}
+
+fn read_zwrt_olt_serve_state_json(sysroot: Option<&Path>) -> Option<String> {
+    let state_path = match sysroot {
+        Some(root) => root.join("var/run/zwrt-olt/state.json"),
+        None => PathBuf::from("/var/run/zwrt-olt/state.json"),
+    };
+    let raw = fs::read_to_string(&state_path).ok()?;
+    let proc_check = if sysroot.is_none() {
+        Some(Path::new("/proc"))
+    } else {
+        None
+    };
+    parse_zwrt_olt_state_json(&raw, proc_check)
+}
+
+/// Zero-fork in-process `zwrt-olt` status JSON (FTTR OLT UX3326S optical DDM & ONU registry).
+/// Prefers live `/var/run/zwrt-olt/state.json` emitted by running `zwrt-olt serve` (verified
+/// against `/proc/<pid>` on live systems) before falling back to passive `zwrt_olt::status_json()`.
 pub fn fetch_fttr_olt_json(sysroot: Option<&Path>) -> Option<String> {
     if sysroot.is_some() {
-        return None;
+        return read_zwrt_olt_serve_state_json(sysroot);
     }
     static CACHE: OnceLock<Mutex<TtlCache<String>>> = OnceLock::new();
     cached_string(&CACHE, 3000, || {
+        if let Some(live_state) = read_zwrt_olt_serve_state_json(None) {
+            return Some(live_state);
+        }
         let s = zwrt_olt::status_json()?;
         is_valid_json_obj(&s).then_some(s)
     })
@@ -3378,17 +3618,26 @@ fn wan_ring() -> &'static Mutex<WanHistoryRing> {
     })
 }
 
-/// Sample one 1 Hz WAN throughput point directly from `/sys/class/net/{pppoe-wan,pon}/statistics`.
+/// Sample one 1 Hz WAN throughput point directly from `/sys/class/net/{pppoe-wan,<phys-wan>,pon}/statistics`.
 pub fn sample_wan_throughput_tick(sysroot: Option<&Path>) {
     if sysroot.is_some() {
         return;
     }
-    let (dev, rx, tx) = if let Some((r, t)) = read_netdev_bytes("pppoe-wan") {
-        ("pppoe-wan", r, t)
-    } else if let Some((r, t)) = read_netdev_bytes("pon") {
-        ("pon", r, t)
+    let (dev, rx, tx): (String, u64, u64) = if let Some((r, t)) = read_netdev_bytes("pppoe-wan") {
+        ("pppoe-wan".to_string(), r, t)
     } else {
-        return;
+        let dev_text = fs::read_to_string("/proc/net/dev").unwrap_or_default();
+        let rt_text = fs::read_to_string("/proc/net/route").unwrap_or_default();
+        let net_uci = fs::read_to_string("/etc/config/network").unwrap_or_default();
+        if let Some(cand) =
+            select_home_wan_cand(&dev_text, &rt_text, &net_uci, |n| netdev_is_up(n, true))
+        {
+            (cand.name, cand.rx_bytes, cand.tx_bytes)
+        } else if let Some((r, t)) = read_netdev_bytes("pon") {
+            ("pon".to_string(), r, t)
+        } else {
+            return;
+        }
     };
     let now_ms = monotonic_ms();
     let ts = realtime_sec();
@@ -3404,8 +3653,10 @@ pub fn sample_wan_throughput_tick(sysroot: Option<&Path>) {
             }
             g.samples.push_back((ts, rx_bps, tx_bps));
         }
+    } else if g.last_dev != dev {
+        g.samples.clear();
     }
-    g.last_dev = dev.to_string();
+    g.last_dev = dev;
     g.last_ms = now_ms;
     g.last_rx = rx;
     g.last_tx = tx;
@@ -3803,5 +4054,127 @@ Daemon Datapath    : {"service_ready":true,"count":5,"candidates":[]}
             extract_json_value_raw(stats, "apps"),
             Some(r#"{"available":true,"apps":[{"name":"抖音"}]}"#)
         );
+    }
+
+    #[test]
+    fn zwrt_olt_serve_state_json_flattens_safely_and_validates_pid() {
+        let dir = PathBuf::from(format!("/tmp/ferro_olt_state_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("var/run/zwrt-olt")).unwrap();
+        fs::create_dir_all(dir.join("proc/4242")).unwrap();
+        fs::write(dir.join("proc/4242/status"), "Name:\tzwrt-olt\nState:\tS (sleeping)\n").unwrap();
+        fs::create_dir_all(dir.join("proc/4243")).unwrap();
+        fs::write(dir.join("proc/4243/status"), "Name:\tzwrt-olt\nState:\tZ (zombie)\n").unwrap();
+
+        // 1. Live running state with full status + onus/alarms/diag/policy merges cleanly
+        let running_json = r#"{"running":true,"pid":4242,"status":{"运行状态":"running","下行激光已开启":true,"在线从光猫数":1},"onus":{"总数":1,"从光猫列表":[{"编号":1}]},"alarms":{"总数":0},"diag":{"光功率dBm":3.2},"policy":{"mode":"bridge"},"updated_at":1735000000}"#;
+        fs::write(dir.join("var/run/zwrt-olt/state.json"), running_json).unwrap();
+        let flat = fetch_fttr_olt_json(Some(&dir)).expect("sysroot state.json");
+        assert!(flat.starts_with(r#"{"运行状态":"running""#), "{flat}");
+        assert!(flat.contains(r#""onus":{"总数":1"#), "{flat}");
+        assert!(flat.contains(r#""alarms":{"总数":0}"#), "{flat}");
+        assert!(flat.contains(r#""diag":{"光功率dBm":3.2}"#), "{flat}");
+        assert!(flat.contains(r#""policy":{"mode":"bridge"}"#), "{flat}");
+        assert!(!flat.contains("{,"), "must never emit leading comma: {flat}");
+
+        // 2. Empty `status: {}` MUST NOT emit malformed `{,"onus":...}`
+        let empty_status = r#"{"running":true,"pid":4242,"status":{},"onus":{"总数":2},"diag":{"ok":true}}"#;
+        let flat_empty = parse_zwrt_olt_state_json(empty_status, Some(&dir.join("proc")))
+            .expect("empty status with onus");
+        assert_eq!(flat_empty, r#"{"onus":{"总数":2},"diag":{"ok":true}}"#);
+
+        // 3. `running: false`, missing PID in `/proc`, or zombie PID all rejected -> None
+        let stopped = r#"{"running":false,"pid":4242,"status":{"运行状态":"stopped"}}"#;
+        assert!(parse_zwrt_olt_state_json(stopped, Some(&dir.join("proc"))).is_none());
+
+        let dead_pid = r#"{"running":true,"pid":99999,"status":{"运行状态":"running"}}"#;
+        assert!(parse_zwrt_olt_state_json(dead_pid, Some(&dir.join("proc"))).is_none());
+
+        let zombie_pid = r#"{"running":true,"pid":4243,"status":{"运行状态":"running"}}"#;
+        assert!(parse_zwrt_olt_state_json(zombie_pid, Some(&dir.join("proc"))).is_none());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn physical_wan_lan1_beats_eth0_while_pppoe_and_mdial_remain_highest_priority() {
+        let uci_lan1 = "\
+config interface 'loopback'
+\toption device 'lo'
+\toption proto 'static'
+
+config interface 'lan'
+\toption device 'br-lan'
+\toption proto 'static'
+
+config interface 'wan'
+\toption device 'lan1'
+\toption proto 'dhcp'
+
+config interface 'wan6'
+\toption device '@wan'
+\toption proto 'dhcpv6'
+";
+        assert_eq!(parse_uci_wan_devices(uci_lan1), vec!["lan1".to_string()]);
+
+        // Case 1: Built-in PON disabled, 2.5G `lan1` DHCP WAN online with default route, `eth0` conduit also up
+        let dev_lan1 = "\
+Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+    lo: 100 1 0 0 0 0 0 0 100 1 0 0 0 0 0 0
+  eth0: 50000 500 0 0 0 0 0 0 40000 400 0 0 0 0 0 0
+  lan1: 987654 1200 0 0 0 0 0 0 654321 900 0 0 0 0 0 0
+br-lan: 12345 100 0 0 0 0 0 0 12345 100 0 0 0 0 0 0
+";
+        let rt_lan1 = "\
+Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT
+lan1\t00000000\t0101A8C0\t0003\t0\t0\t0\t00000000\t0\t0\t0
+br-lan\t000AA8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0
+";
+        let c1 = select_home_wan_cand(dev_lan1, rt_lan1, uci_lan1, |n| {
+            matches!(n, "eth0" | "lan1" | "br-lan")
+        })
+        .expect("select lan1");
+        assert_eq!(c1.name, "lan1");
+        assert!(c1.up);
+        assert!(c1.has_default);
+        assert_eq!(c1.rx_bytes, 987654);
+        assert_eq!(c1.tx_bytes, 654321);
+
+        // Case 2: `lan1` configured as WAN, cable unplugged (`lan1` down) -> must select `lan1` (down), NOT fake `eth0` (up)
+        let c2 = select_home_wan_cand(dev_lan1, "", uci_lan1, |n| matches!(n, "eth0" | "br-lan"))
+            .expect("select down lan1 over eth0");
+        assert_eq!(c2.name, "lan1");
+        assert!(!c2.up);
+        assert!(!c2.has_default);
+
+        // Case 3: PON PPPoE dial router (`pppoe-wan` + `pon` + `eth0` + `lan1`) -> `pppoe-wan` remains top priority!
+        let dev_pon_pppoe = "\
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+  eth0: 50000 500 0 0 0 0 0 0 40000 400 0 0 0 0 0 0
+   pon: 80000 800 0 0 0 0 0 0 70000 700 0 0 0 0 0 0
+  lan1: 10000 100 0 0 0 0 0 0 10000 100 0 0 0 0 0 0
+pppoe-wan: 777777 700 0 0 0 0 0 0 333333 300 0 0 0 0 0 0
+";
+        let rt_pppoe = "\
+Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT
+pppoe-wan\t00000000\t01006464\t0003\t0\t0\t0\t00000000\t0\t0\t0
+";
+        let c3 = select_home_wan_cand(dev_pon_pppoe, rt_pppoe, uci_lan1, |_| true)
+            .expect("select pppoe-wan");
+        assert_eq!(c3.name, "pppoe-wan");
+        assert!(c3.up);
+        assert!(c3.has_default);
+
+        // Case 4: `xfrm0` / `br-lan` default routes are never misclassified as physical WAN
+        let rt_tunnel = "\
+Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT
+xfrm0\t00000000\t00000000\t0001\t0\t0\t10\t00000000\t0\t0\t0
+br-lan\t00000000\t010AA8C0\t0003\t0\t0\t20\t00000000\t0\t0\t0
+";
+        let default_map = parse_default_route_devs(rt_tunnel);
+        assert!(!is_physical_wan("xfrm0", &[], &default_map));
+        assert!(!is_physical_wan("br-lan", &[], &default_map));
+        assert!(!is_physical_wan("eth0", &[], &default_map));
     }
 }
