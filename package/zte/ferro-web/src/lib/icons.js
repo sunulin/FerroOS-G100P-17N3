@@ -116,7 +116,7 @@ export function renderPortVisualSvg(name, up, speedMbps, extra) {
   return a.svg;
 }
 
-export function renderGatewayHeroSvg({ ponUp, wifi7Active, ports } = {}) {
+export function renderGatewayHeroSvg({ ponUp, wifi7Active, ports, model } = {}) {
   const { svg, add, group, r, c, p, l, paint } = art(240, 110);
   const label = (x, y, t, fill = D) => {
     const el = add('text', {
@@ -137,7 +137,7 @@ export function renderGatewayHeroSvg({ ponUp, wifi7Active, ports } = {}) {
   l('M15 52Q18 55 26 55H214Q222 55 225 52', W, 1.5);
   for (let i = 28; i < 68; i += 4) l(`M${i} 42l12-20M${240 - i} 42l-12-20`, '#abc', 1.6);
   l('M101 21h11l-11 10h11M116 21h10m-5 0v10M140 21h-10v10h10m-10-5h8', '#37b', 2.5);
-  label(120, 41, 'G100S-17N3');
+  label(120, 41, model || 'FerroOS');
   r(20, 61, 43, 26, 7, '#346 #123');
   for (const [x, t, active, f] of [[31, 'PON', ponUp, G], [51, 'Wi-Fi 7', wifi7Active, A]]) {
     if (on(active)) c(x, 70, 9, paint(`${f} ${f}0`, true));

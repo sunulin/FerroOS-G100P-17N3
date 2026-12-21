@@ -1799,6 +1799,9 @@ fn fetch_zte_fttrd_live_json(
     sysroot: Option<&Path>,
     ownership: &zte_npu_ctl::fttr::OltOwnershipSnapshot,
 ) -> Option<String> {
+    if ownership.active_owner == Some(OltControllerStack::ZwrtOlt) {
+        return None;
+    }
     if let Some(root) = sysroot {
         let raw = fs::read_to_string(root.join("tmp/zte_fttr_status.json")).ok()?;
         return build_zte_fttrd_olt_live_json(&raw);
@@ -1807,8 +1810,7 @@ fn fetch_zte_fttrd_live_json(
         || ownership
             .enabled_in_uci
             .contains(&OltControllerStack::ZteFttrd)
-        || (Path::new("/usr/sbin/zte-fttrd").exists()
-            && ownership.active_owner != Some(OltControllerStack::ZwrtOlt));
+        || Path::new("/usr/sbin/zte-fttrd").exists();
     if !fttrd_likely {
         return None;
     }
@@ -2401,7 +2403,7 @@ extern "C" fn cli_signal_handler(_sig: std::os::raw::c_int) {
 
 fn print_cli_usage() {
     let _ = io::stdout().write_all(
-        b"ferro-apid 4.0.2 (FerroOS deterministic control-plane API daemon)\n\
+        b"ferro-apid 4.0.3 (FerroOS deterministic control-plane API daemon)\n\
 Usage:\n\
   ferro-apid [--socket <path>] [--listen-http <addr>] [--www-root <dir>]\n\
              [--sysroot <dir>] [--tx-state-dir <dir>] [--tx-config <path>]\n\
@@ -2425,7 +2427,7 @@ pub fn run_cli(args: &[String]) -> i32 {
             }
             "-V" | "--version" => {
                 let _ = io::stdout().write_all(
-                    b"ferro-apid 4.0.2 (FerroOS deterministic control-plane API daemon)\n",
+                    b"ferro-apid 4.0.3 (FerroOS deterministic control-plane API daemon)\n",
                 );
                 return 0;
             }
@@ -2693,6 +2695,55 @@ mod tests {
         assert!(rc_body.contains(r#""action":"resolve_conflict""#), "{rc_body}");
         assert!(rc_body.contains(r#""resolved":true"#), "{rc_body}");
         assert!(rc_body.contains(r#""has_conflict":false"#), "{rc_body}");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fttr_status_skips_zte_fttrd_and_reads_zwrt_olt_state_json_when_zwrt_olt_owns_lock() {
+        let dir = PathBuf::from(format!("/tmp/fa4_be_zwrt_olt_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("proc/device-tree")).unwrap();
+        fs::create_dir_all(dir.join("var/lock")).unwrap();
+        fs::create_dir_all(dir.join("var/run/zwrt-olt")).unwrap();
+        fs::create_dir_all(dir.join("tmp")).unwrap();
+        fs::write(dir.join("proc/device-tree/compatible"), b"zte,g100s-17n3\0").unwrap();
+        fs::write(
+            dir.join("var/lock/ferro-olt-owner.lock"),
+            format!(
+                "owner=zwrt-olt\npid={}\nperipheral=/dev/peripheral\nacquired_at=1735000000\n",
+                std::process::id()
+            ),
+        )
+        .unwrap();
+        // Both zte-fttrd stub and zwrt-olt live state exist; active_owner=zwrt-olt MUST win.
+        fs::write(
+            dir.join("tmp/zte_fttr_status.json"),
+            r#"{"hw_ready":true,"laser_on":false,"online_count":9,"onus":[{"onu_id":9,"sn":"STALEFTTR99"}]}"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("var/run/zwrt-olt/state.json"),
+            format!(
+                r#"{{"running":true,"pid":{},"status":{{"运行状态":"running","下行激光已开启":true,"在线从光猫数":1}},"onus":{{"总数":1,"从光猫列表":[{{"编号":1,"序列号":"ZWRT0001"}}]}},"alarms":{{"总数":0}},"diag":{{"发射光功率dBm":3.4}},"policy":{{"mode":"bridge"}}}}"#,
+                std::process::id()
+            ),
+        )
+        .unwrap();
+
+        let board = BoardCapabilities::detect(Some(&dir));
+        let ownership = inspect_olt_ownership_with_root(Some(&dir));
+        assert_eq!(ownership.active_owner, Some(OltControllerStack::ZwrtOlt));
+        assert!(fetch_zte_fttrd_live_json(Some(&dir), &ownership).is_none());
+
+        let resp = handle_fttr_status(Some(&dir), &board);
+        assert_eq!(resp.status, 200);
+        let body = String::from_utf8_lossy(&resp.body);
+        assert!(body.contains(r#""enabled":true"#), "{body}");
+        assert!(body.contains(r#""laser_on":true"#), "{body}");
+        assert!(body.contains(r#""ZWRT0001""#), "{body}");
+        assert!(body.contains(r#""diag":{"发射光功率dBm":3.4}"#), "{body}");
+        assert!(!body.contains("STALEFTTR99"), "zte-fttrd must not preempt zwrt-olt: {body}");
 
         let _ = fs::remove_dir_all(&dir);
     }

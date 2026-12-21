@@ -612,7 +612,7 @@ function openNodeModal(ctx, kind, ov) {
   }
   const mb = (kb) => Math.round((kb || 0) / 1024);
   ctx.store.openModal(`${home.device?.model || ctx.board?.model || '铁核光网关'} 硬件概览`, h('dl', { class: 'kv-list' },
-    ...kvRow('设备型号', home.device?.model || ctx.board?.model || 'G100S-17N3', true),
+    ...kvRow('设备型号', home.device?.model || ctx.board?.model || 'FerroOS', true),
     ...kvRow('系统内核', home.device?.kernel || '--', true),
     ...kvRow('连续运行', home.device?.uptime_sec != null ? fmtDuration(home.device.uptime_sec) : '--'),
     ...kvRow('双核处理器', `CPU0 ${m.c0}% (${m.mhz0}MHz) · CPU1 ${m.c1}% (${m.mhz1}MHz)`, true),
@@ -655,14 +655,14 @@ function openPortModal(ctx, port, ov) {
     targetLabel = '前往 FTTR 从光猫 →';
   } else if (isSfp) {
     rows = [
-      ...kvRow('端口名称', 'SFP 2.5G 光口（光电复用）', true),
-      ...kvRow('复用架构', 'ZX279201 2.5G SFP / LAN1 光电复用通道'),
-      ...kvRow('光模块在位', port.present ? '已检测到 SFP 模块' : '未插入模块'),
-      ...kvRow('当前激活介质', port.sfpActive ? 'SFP 光口激活' : port.lan1Occupied ? 'LAN1 电口占用中' : 'LAN1 电口默认待机'),
+      ...kvRow('端口名称', 'SFP 2.5G 光口', true),
+      ...kvRow('复用通道', 'SFP / LAN1 2.5G 光电复用'),
+      ...kvRow('光模块在位', port.present ? '已插模块' : '未插模块'),
+      ...kvRow('激活介质', port.sfpActive ? 'SFP 光口' : port.lan1Occupied ? 'LAN1 电口占用' : 'LAN1 电口待机'),
       ...kvRow('链路状态', port.up ? '已连接' : port.sub || '未接入'),
       ...kvRow('协商速率', port.up ? portSpeedLabel(port) : '--', true),
-      ...kvRow('实时收发速率', port.up ? `↓ ${rxP.val} ${rxP.unit} / ↑ ${txP.val} ${txP.unit}` : '--', true),
-      ...kvRow('累计收发流量', port.up ? `${fmtBytes(port.rx_bytes)} / ${fmtBytes(port.tx_bytes)}` : '--', true),
+      ...kvRow('实时速率', port.up ? `↓ ${rxP.val} ${rxP.unit} / ↑ ${txP.val} ${txP.unit}` : '--', true),
+      ...kvRow('累计流量', port.up ? `${fmtBytes(port.rx_bytes)} / ${fmtBytes(port.tx_bytes)}` : '--', true),
     ];
   } else {
     const pi = ponInfo(pon);
@@ -974,21 +974,29 @@ function renderHeroTopologyCard(ctx, ov, scenarioSlotEl) {
 
   const netUp = home.internet?.up ?? Boolean(wan.up);
   const pi = ponInfo(pon);
+  const wanIf = String(wan.ifname || '').trim();
+  const isPhysWan = !pi.online && (wan.up || netUp) && wanIf && !/^pon/i.test(wanIf) && wanIf !== 'eth0';
+  const wanPort = isPhysWan && Array.isArray(home.ports) ? home.ports.find((p) => String(p?.name || '').toLowerCase() === wanIf.split('.')[0].toLowerCase()) : null;
+  const wanSpd = wanPort?.up ? portSpeedLabel(wanPort) : '';
+  const wanLabel = `WAN 网口 ${wanIf.toUpperCase()}`;
   const ponRxTxt = fmtDbm(pon.rx_dbm, '未采集');
   const hwTotal = offload.conntrack_total ?? ov?.npu?.ct_total ?? 0;
   const hwFlows = offload.conntrack_hw ?? ov?.npu?.ct_hw_offload ?? 0;
   const ddrFlows = offload.hw_flows ?? hwFlows;
   const hwRatio = fmtHwOffloadRatio(hwFlows, hwTotal);
-  const modelName = home.device?.model || ctx.board?.model || 'G100S-17N3';
-  const shortModel = modelName.replace(/^ZTE\s+ZXEN\s+/i, '').trim() || 'G100S-17N3';
+  const shortModel = (home.device?.model || ctx.board?.model || 'FerroOS').replace(/^ZTE\s+ZXEN\s+/i, '').trim() || 'FerroOS';
   const wirelessCount = clients.wireless ?? wifi.stas ?? 0;
   const wiredCount = clients.wired ?? 0;
   const hasClients = Number(wirelessCount) + Number(wiredCount) > 0;
 
   return renderCard(
-    cardHead('全光网络拓扑', h('div', { class: 'row' },
+    cardHead(isPhysWan ? '网络拓扑' : '全光网络拓扑', h('div', { class: 'row' },
       renderBadge(netUp ? 'ok' : 'danger', netUp ? '宽带在线' : '宽带断开'),
-      pi.online ? renderBadge('info', `${pi.short} ${pi.stateTag} · ${ponRxTxt}`) : renderBadge('warn', pon.state || '等待光路注册'),
+      pi.online
+        ? renderBadge('info', `${pi.short} ${pi.stateTag} · ${ponRxTxt}`)
+        : isPhysWan
+          ? renderBadge('ok', `${wanLabel} · 已连接`)
+          : renderBadge('warn', pon.state || '等待光路注册'),
       wifi7.active ? renderBadge('ok', 'Wi-Fi 7 MLO') : null,
       scenarioSlotEl || null
     )),
@@ -1013,18 +1021,22 @@ function renderHeroTopologyCard(ctx, ov, scenarioSlotEl) {
           ),
           pulseConnector(wan.ifname || 'PPPoE', netUp, 'var(--blue)')
         ),
-        // Node 2: Mode-Aware PON Optical
+        // Node 2: Mode-Aware PON Optical or Physical Ethernet WAN Port
         h(
           'button',
-          { type: 'button', class: 'topo-node', onClick: () => openNodeModal(ctx, 'pon', ov) },
-          h('div', { class: 'topo-tile' }, topoSvg('fiber')),
-          h('span', { class: 'topo-k' }, `${pi.short} ${pi.online ? pi.stateTag : '光路'}`),
+          { type: 'button', class: 'topo-node', onClick: () => openNodeModal(ctx, isPhysWan ? 'internet' : 'pon', ov) },
+          h('div', { class: 'topo-tile' }, topoSvg(isPhysWan ? 'wired' : 'fiber')),
+          h('span', { class: 'topo-k' }, isPhysWan ? wanLabel : `${pi.short} ${pi.online ? pi.stateTag : '光路'}`),
           h(
             'span',
             { class: 'topo-v' },
-            pi.online ? `${ponRxTxt}${pon.olt_vendor ? ` · ${pon.olt_vendor}` : ''}` : pon.state || '等待注册'
+            pi.online
+              ? `${ponRxTxt}${pon.olt_vendor ? ` · ${pon.olt_vendor}` : ''}`
+              : isPhysWan
+                ? (wanSpd ? `${wanSpd} · 已连接` : '已连接')
+                : pon.state || '等待注册'
           ),
-          pulseConnector(pi.online ? pi.cap : '光路', pi.online, '#10b981')
+          pulseConnector(pi.online ? pi.cap : isPhysWan ? (wanSpd || wanIf.toUpperCase()) : '光路', pi.online || isPhysWan, '#10b981')
         ),
         // Node 3: Gateway Core
         h(
