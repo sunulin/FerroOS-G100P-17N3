@@ -150,8 +150,8 @@ ZX279133 芯片内部的硬件老化表（**SE HW_AGE**）片上 SRAM 物理电�
 
 - **上下行光口激光双开关**：**「宽带与光口 → PON 光口设置」** 与 **「无线与组网 → FTTR 从光猫」** 均提供独立的上行 PON / 下行 FTTR 激光控制与实时光功率监控（`v4.0.3` 同时支持 `zte-fttrd` 与 `zwrt-olt` 实时态融合）。
 - **2.5G SFP / LAN1 Combo 切换**：默认保留 LAN1 电口（`eth`）；插 2.5G/1G SFP 模块可在后台接口设置或通过 `/sys/bus/spi/devices/spi1.0/sfp_combo` 切换为 `auto` / `sfp1g` / `hsgmii` 等模式。
-- **DDNSTO / IPsec-GW / 网页终端 `ttyd`**：
-  - DDNSTO 与 IPsec/VPN 配置在 **「安全与 VPN」** 菜单；
+- **DDNSTO / 内置硬件加速 IPsec 分流网关 / 网页终端 `ttyd`**：
+  - DDNSTO 与硬件加速 IPsec 分流网关（三款机型固件已全部内置、默认关闭不占内存）在 **「安全与 VPN」** 菜单一键配置启停，完整服务端 + 网页端配置教程见 **[内置硬件加速 IPsec 网关使用指南](IPSEC_SEC_OFFLOAD_GUIDE_ZH.md)**；
   - 网页终端在 **「内网服务 → 网络工具箱」**（按需一键拉起，用完点击「停止终端省内存」归零）；
   - 全部 10 项可选插件均可在 **「系统设置 → 后台服务管理」** 统一查看实时内存占用并一键开关。
 
