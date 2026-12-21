@@ -10,12 +10,13 @@
 | 2 | VNT 1.2.16 | 新增 feed `lmq8267/luci-app-vnt` 分支 `1.2.16` | 需编译 |
 | 3 | EasyTier | 新增 feed `EasyTier/luci-app-easytier` | 需编译 |
 | 4 | ZeroTier | 上游 packages feed 已有 | 直接勾选 |
-| 5 | vantage 主题 | 新增 feed `anothaDev/luci-theme-vantage` | 需编译 |
-| 6 | VirtualHere | 新增 feed `altman08/luci-app-virtualhere` | 需编译（二进制需自行部署） |
-| 7 | lucky | 新增 feed `sirpdboy/luci-app-lucky` | 需编译 |
-| 8 | 终端 ttyd | **上游已内置** | 无需操作 |
-| 9 | p910nd | 上游 packages/luci feed 已有 | 直接勾选 |
-| 10 | AdGuard Home | 上游 packages/luci feed 已有 | **装而不跑** |
+| 5 | VirtualHere | 新增 feed `altman08/luci-app-virtualhere` | 需编译（二进制需自行部署） |
+| 6 | lucky | 新增 feed `sirpdboy/luci-app-lucky` | 需编译 |
+| 7 | 终端 ttyd | **上游已内置** | 无需操作 |
+| 8 | p910nd | 上游 packages/luci feed 已有 | 直接勾选 |
+| 9 | AdGuard Home | 上游 packages/luci feed 已有 | **装而不跑** |
+
+> vantage 主题已按用户要求移除（原第 5 项），不再新增其 feed / 勾选。
 | 11 | smartdns | 上游 packages/luci feed 已有 | **装而不跑** |
 | 12 | mosdns | 新增 feed `sbwml/luci-app-mosdns` 分支 `v5` | **装而不跑** |
 | 13 | wireguard | 注入脚本从 openwrt/openwrt（wireguard-tools）与 openwrt/luci（luci-proto-wireguard）拉取；kmod-wireguard 需内核支持 | 需编译 |

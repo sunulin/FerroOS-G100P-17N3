@@ -16,9 +16,8 @@ src-git easytier https://github.com/EasyTier/luci-app-easytier.git;main
 src-git lucky https://github.com/sirpdboy/luci-app-lucky.git;main
 src-git virtualhere https://github.com/altman08/luci-app-virtualhere.git;main
 
-# --- DNS / 主题 ---
+# --- DNS ---
 src-git mosdns https://github.com/sbwml/luci-app-mosdns.git;v5
-src-git vantage https://github.com/anothaDev/luci-theme-vantage.git;main
 
 # 说明：
 #  - tailscale / zerotier / adguardhome / p910nd / smartdns / wireguard-rpcd

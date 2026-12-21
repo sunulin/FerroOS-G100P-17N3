@@ -123,7 +123,7 @@ jobs:
             echo "::error::Incompatible configuration"; exit 1
           fi
           echo "==> 定制包勾选核对:"
-          grep -E '^CONFIG_PACKAGE_(luci-app-passwall|luci-app-vnt|luci-app-easytier|luci-app-adguardhome|luci-theme-vantage|tailscale|luci-app-mosdns)=y$' .config || true
+          grep -E '^CONFIG_PACKAGE_(luci-app-passwall|luci-app-vnt|luci-app-easytier|luci-app-adguardhome|tailscale|luci-app-mosdns)=y$' .config || true
 
           make -j4 download
 
