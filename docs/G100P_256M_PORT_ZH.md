@@ -51,7 +51,7 @@
 4. **阶段二（内存过渡系统，192.168.1.1，SSH root 无密码）**：
    - 运行 `./g100p-migrate-256m.sh --stage2 --dir .`
    - 它会 ubiformat mtd8、写入最终 env，然后执行 `sysupgrade -n`。
-5. 重启后重新获取有线 DHCP 地址，按实际网关打开管理页。G100P 全新安装的[初始化脚本](../package/zte/zte-pon-tools/files/99-zte-onu-network)将 LAN 地址设为 `192.168.1.1`。请立即更改默认管理密码。
+5. 重启后重新获取有线 DHCP 地址，访问 `http://192.168.1.1/`（自动跳转 `/ferro/`，不再使用 `/cgi-bin/luci`）。G100P 全新安装的[初始化脚本](../package/zte/zte-pon-tools/files/99-zte-onu-network)将 LAN 地址设为 `192.168.1.1`。**FerroOS 4.0 全新刷机默认空密码（不是 `password`）**，留空直接登录后按弹窗设置管理员密码；更多排查见 [常见问题与排障速查手册](FAQ_TROUBLESHOOTING_ZH.md)。
 
 ## 安全设计
 
