@@ -1,9 +1,9 @@
-# 中兴 G100S / G100P-17N3 & 17N6 464 MiB 版安装与升级指南（FerroOS `v4.0.3`）
+# 中兴 G100S / G100P-17N3 & 17N6 464 MiB 版安装与升级指南（FerroOS `v4.0.4`）
 
 > **遇到打不开网页、密码错误、获取不到 IP、光路未上线（`O2/O3/EPON_WAIT_LINK`）或插件安装问题，请先查 [常见问题与排障速查手册](FAQ_TROUBLESHOOTING_ZH.md)。**
 
-- **最新正式版下载**：[Releases / v4.0.3](https://github.com/Heroicus/ZWRT-G100S-17N3/releases/tag/v4.0.3)（如需传统 LuCI / iStoreOS 界面，请选 [v3.3.1](https://github.com/Heroicus/ZWRT-G100S-17N3/releases/tag/v3.3.1)）
-- **签名在线 `kmod` 源**：`https://heroicus.github.io/ZWRT-G100S-17N3/kmods/v4.0.3/packages.adb`
+- **最新正式版下载**：[Releases / v4.0.4](https://github.com/Heroicus/ZWRT-G100S-17N3/releases/tag/v4.0.4)（如需传统 LuCI / iStoreOS 界面，请选 [v3.3.1](https://github.com/Heroicus/ZWRT-G100S-17N3/releases/tag/v3.3.1)）
+- **签名在线 `kmod` 源**：`https://heroicus.github.io/ZWRT-G100S-17N3/kmods/v4.0.4/packages.adb`
 - **全新刷机默认后台**：
   - `G100S/P-17N3 512M`：`http://192.168.100.1/`（自动跳转 `/ferro/`，**默认空密码，不是 `password`**，留空登录后按弹窗设密码）
   - `G100P-17N6 512M`：`http://192.168.1.1/`（自动跳转 `/ferro/`，**默认空密码**）
@@ -57,7 +57,7 @@
 
 ## 二、准备文件与校验 SHA-256
 
-从 **[v4.0.3 Release](https://github.com/Heroicus/ZWRT-G100S-17N3/releases/tag/v4.0.3)** 下载下列文件到电脑同一目录（日常升级只需 `G100SP-17N3-512M-sysupgrade.bin` 与 `SHA256SUMS.txt`）：
+从 **[v4.0.4 Release](https://github.com/Heroicus/ZWRT-G100S-17N3/releases/tag/v4.0.4)** 下载下列文件到电脑同一目录（日常升级只需 `G100SP-17N3-512M-sysupgrade.bin` 与 `SHA256SUMS.txt`）：
 
 - `G100SP-17N3-512M-sysupgrade.bin`（正式版 464M 固件）
 - `G100SP-17N3-512M-transit.itb`（轻量内存过渡 / 救砖镜像，**不要用于网页升级**）
@@ -152,7 +152,7 @@ cmp -s /tmp/env_stage1.bin /tmp/rb_env.bin && echo "ENV_VERIFY_OK"
 
 > **安全检查**：必须同时看到 **`ITB_VERIFY_OK`** 和 **`ENV_VERIFY_OK`** 后，再执行 `sync && reboot`。等待约 **35–45 秒**，设备将启动至内存过渡系统（IP **`192.168.1.1`**，免密 SSH `root`）。
 
-### 步骤 4：在内存过渡系统写入 `v4.0.3` 正式固件
+### 步骤 4：在内存过渡系统写入 `v4.0.4` 正式固件
 
 #### 方式 1：macOS / Linux / Git Bash（一键脚本，推荐）
 ```bash
@@ -262,7 +262,7 @@ tftpboot 0x88000000 G100SP-17N3-512M-transit.itb
 bootm 0x88000000#config-1
 ```
 
-3. 等待约 **35 秒**，系统将从内存启动（IP `192.168.1.1`，SSH 免密 `root`），按 **[步骤 4](#步骤-4在内存过渡系统写入-v403-正式固件)** 重新写入 `*-sysupgrade.bin` 即可完整恢复。
+3. 等待约 **35 秒**，系统将从内存启动（IP `192.168.1.1`，SSH 免密 `root`），按 **[步骤 4](#步骤-4在内存过渡系统写入-v404-正式固件)** 重新写入 `*-sysupgrade.bin` 即可完整恢复。
 
 ---
 

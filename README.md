@@ -1,13 +1,13 @@
-# FerroOS v4.0.3（铁核）· 中兴 G100 系列社区固件
+# FerroOS v4.0.4（铁核）· 中兴 G100 系列社区固件
 
-[![Release v4.0.3](https://img.shields.io/badge/release-v4.0.3-2563eb)][release] [![OpenWrt 25.12.6](https://img.shields.io/badge/OpenWrt-25.12.6-0f766e)](https://openwrt.org/) [![0 LuCI · Pure Rust](https://img.shields.io/badge/Control%20Plane-Pure%20Rust%20%C2%B7%200%20LuCI-ea580c)][release] [![Linux 7.3.8](https://img.shields.io/badge/Linux-7.3.8-334155)][kmods]
+[![Release v4.0.4](https://img.shields.io/badge/release-v4.0.4-2563eb)][release] [![OpenWrt 25.12.6](https://img.shields.io/badge/OpenWrt-25.12.6-0f766e)](https://openwrt.org/) [![0 LuCI · Pure Rust](https://img.shields.io/badge/Control%20Plane-Pure%20Rust%20%C2%B7%200%20LuCI-ea580c)][release] [![Linux 7.3.8](https://img.shields.io/badge/Linux-7.3.8-334155)][kmods]
 
 **FerroOS（铁核）** 是面向中兴 ZX279133 平台 G100 系列光猫的纯 Rust 驱动 Wi-Fi 7 & FTTR 全光路由社区固件（前身为 ZWRT G100 系列）。自 **`v4.0`** 起彻底告别 LuCI / iStoreOS / Lua，由纯 Rust 后台 **`ferro-apid`** 直接托管 Web 界面与原生硬件遥测，统一管理光纤接入、ZFP V4.0 硬件转发、Wi-Fi 7 MLO/MRU/WOE、下联 FTTR 光口、DDNSTO 与硬件加速 IPsec 网关。
 
-> **发布状态：`v4.0.3` 正式版** · OTA 稳定频道序号 `403` · 内核 `Linux 7.3.8 r26`（零内核/DTS/CMA 改动，与 `4.0.1`/`4.0.2` ABI 逐位一致）。
+> **发布状态：`v4.0.4` 正式版** · OTA 稳定频道序号 `404` · 内核 `Linux 7.3.8 r26`（零内核/DTS/CMA 改动，与 `4.0.1`–`4.0.3` ABI 逐位一致）。
 > 512M 实机用户态内存 **`AnonPages 8.3 MiB`**（较旧架构降幅 **-77.8%**），开机稳定可用内存 **`~238 MiB`**，空闲 CPU **`~3%`**。禾扬 256M（`01,25`）仍仅开放内存识别与只读备份。
 
-**[下载 v4.0.3][release]** · **[常见问题与排障速查（提问前必看！）](docs/FAQ_TROUBLESHOOTING_ZH.md)** · [SHA-256 校验清单][sums] · [安装与迁移指南](docs/INSTALL_GUIDE_ZH.md) · [256M 移植指南](docs/G100P_256M_PORT_ZH.md) · [OTA 清单][ota] · [v3.3.1 LuCI 传统版][v331]
+**[下载 v4.0.4][release]** · **[常见问题与排障速查（提问前必看！）](docs/FAQ_TROUBLESHOOTING_ZH.md)** · [SHA-256 校验清单][sums] · [安装与迁移指南](docs/INSTALL_GUIDE_ZH.md) · [256M 移植指南](docs/G100P_256M_PORT_ZH.md) · [OTA 清单][ota] · [v3.3.1 LuCI 传统版][v331]
 
 ---
 
@@ -18,7 +18,7 @@
    - **全新刷机默认 IP**：`G100S/P-17N3 512M` 为 **`192.168.100.1`**；`G100P-17N3 256M` 与 `G100P-17N6` 为 **`192.168.1.1`**（保留配置升级沿用你原设定的 LAN IP）。
    - **默认密码**：全新刷机 / 恢复出厂后 **`root` 为空密码**，登录页留空直接登录，进后台自动弹窗设密码；保留配置升级沿用原系统 `root` 密码。
 2. **4.0.x 与 3.3.1 怎么选？**
-   - **`v4.0.3`（推荐主力版）**：纯 Rust 零 LuCI，超低内存（可用 ~238 MB）+ ~3% 空闲 CPU + Apple 风格原生控制台 + 一键满速优化 + 10 项可选插件按需开关 + 内置网页端 APK 软件包管理；
+   - **`v4.0.4`（推荐主力版）**：纯 Rust 零 LuCI，超低内存（可用 ~238 MB）+ ~3% 空闲 CPU + Apple 风格原生控制台 + 一键满速优化 + 10 项可选插件按需开关 + 内置网页端 APK 软件包管理；
    - **[`v3.3.1`][v331]（LuCI / iStoreOS 传统版）**：若你强依赖 `luci-app-passwall`、`luci-app-daed` 等带 LuCI 网页界面的第三方插件，可继续使用保留在 Release 中的 `v3.3.1`（含完整 LuCI + eBPF/BTF 内核支持）。
 3. **遇到登录、光口拨号（`O2/O3/EPON_WAIT_LINK`）、获取不到 IP、装插件等问题**：请先查阅 **[常见问题与排障速查手册](docs/FAQ_TROUBLESHOOTING_ZH.md)**。
 
@@ -49,7 +49,11 @@
 
 ## v4.0 系列更新日志
 
-### v4.0.3（当前最新 · `seq=403`）
+### v4.0.4（当前最新 · `seq=404`）
+- **修复远程登录报 `403 cross-origin or scheme-downgrade login rejected`**：完整支持通过 **DDNSTO、Lucky、Nginx、Caddy、Cloudflare Tunnel、FRP、Tailscale** 等 HTTPS 反向代理/穿透（含 `:8443` 等非标端口及改写 `Host` 为 `127.0.0.1`/内网 IP 的代理）远程登录与登录后全部保存/开关写操作，同时严格保留跨站 CSRF（`cross-site` / `Referer` 错配）与强制 HTTPS 降级 `403` 拦截。
+- **内核 ABI 零变动**：沿用 `Linux 7.3.8 r26`，`kmods/v4.0.4` 完整签名同步。
+
+### v4.0.3（`seq=403`）
 - **FTTR `zwrt-olt` 实时态读取修复**（致谢 [mayipashu](https://github.com/mayipashu) PR `#28`）：`ferro-apid` 优先读取 `/var/run/zwrt-olt/state.json`（含 `/proc/<pid>` 进程存活校验与空 `status` 防护），并在 `zwrt-olt` 独占光口时跳过冗余 `ubus` 调用，解决 `zwrt-olt` 带起从光猫时界面误显「已停止 / 0 台」的问题。
 - **物理网口 WAN 状态与拓扑修复**（致谢 [568379030](https://github.com/568379030) PR `#30`）：关闭内置 PON、使用 2.5G `lan1` 等以太网口作 WAN 时正确识别物理 WAN 口与默认路由出口，总览拓扑显示绿色「WAN 网口 `LAN1` · 已连接」，不再误报「外网未连接 / 等待光路注册」（内置 PON 拨号机型行为不变）。
 - **多机型登录页型号动态识别**（致谢 [yxs123321](https://github.com/yxs123321) Discussion `#29`）：未登录态 `/api/healthz` 到达后原地更新登录页机型显示（`G100P-17N6` / `G100P-17N3-256M`），不重置已输入账密；同步动态化机身 SVG 标识。
@@ -85,7 +89,7 @@
 
 ### 同布局升级
 
-已是单 UBI 分区布局的 `v2.2.x` / `v3.x` / `v4.0.x` 设备可直接在线 OTA 升级至 **`v4.0.3`**（`4.0.x` 在 **「系统设置 → 常规与固件」** 检查更新或手动上传对应板型 `.bin`；`3.x` 在 LuCI 首页 OTA 或固件升级页上传 `.bin`）。升级前建议先导出配置备份，并核对同板型 `.bin` 的 [SHA-256][sums]。
+已是单 UBI 分区布局的 `v2.2.x` / `v3.x` / `v4.0.x` 设备可直接在线 OTA 升级至 **`v4.0.4`**（`4.0.x` 在 **「系统设置 → 常规与固件」** 检查更新或手动上传对应板型 `.bin`；`3.x` 在 LuCI 首页 OTA 或固件升级页上传 `.bin`）。升级前建议先导出配置备份，并核对同板型 `.bin` 的 [SHA-256][sums]。
 
 ---
 
@@ -109,23 +113,23 @@
 
 ## 软件源与构建
 
-- **内核模块**：[v4.0.3 签名软件源][kmods] 仅用于匹配的固件构建。旧版设备请保留原软件源，不要混装内核模块。
+- **内核模块**：[v4.0.4 签名软件源][kmods] 仅用于匹配的固件构建。旧版设备请保留原软件源，不要混装内核模块。
 - **OTA**：[更新清单][ota]与[签名][ota-sig]沿用固定地址（同时提供 `ota.heroicus.cn` 镜像加速）。三种板型共用[构建流程](.github/workflows/build-istoreos-g100s.yml)，分别提供软件包清单：[17N3 512M][n3-512-pkgs] · [17N3 256M][n3-256-pkgs] · [17N6 512M][n6-pkgs]。
 
 项目基于 [OpenWrt](https://openwrt.org/)、[iStoreOS](https://github.com/istoreos/istoreos) 和 [ZWRT](https://github.com/fxfall/ZWRT)。感谢 [Allen-1002](https://github.com/Allen-1002)、[mayipashu](https://github.com/mayipashu)、[568379030](https://github.com/568379030) 等社区贡献者对平台、FTTR、物理 WAN 与 Wi-Fi 转发的贡献。项目按 [GPL-2.0-only](COPYING) 发布，各组件遵循各自许可。
 
-[release]: https://github.com/Heroicus/ZWRT-G100S-17N3/releases/tag/v4.0.3
+[release]: https://github.com/Heroicus/ZWRT-G100S-17N3/releases/tag/v4.0.4
 [v331]: https://github.com/Heroicus/ZWRT-G100S-17N3/releases/tag/v3.3.1
-[sums]: https://github.com/Heroicus/ZWRT-G100S-17N3/releases/download/v4.0.3/SHA256SUMS.txt
-[n3-512-bin]: https://github.com/Heroicus/ZWRT-G100S-17N3/releases/download/v4.0.3/G100SP-17N3-512M-sysupgrade.bin
-[n3-512-ram]: https://github.com/Heroicus/ZWRT-G100S-17N3/releases/download/v4.0.3/G100SP-17N3-512M-transit.itb
-[n3-512-pkgs]: https://github.com/Heroicus/ZWRT-G100S-17N3/releases/download/v4.0.3/G100SP-17N3-512M.manifest
-[n3-256-bin]: https://github.com/Heroicus/ZWRT-G100S-17N3/releases/download/v4.0.3/G100SP-17N3-256M-sysupgrade.bin
-[n3-256-ram]: https://github.com/Heroicus/ZWRT-G100S-17N3/releases/download/v4.0.3/G100SP-17N3-256M-transit.itb
-[n3-256-pkgs]: https://github.com/Heroicus/ZWRT-G100S-17N3/releases/download/v4.0.3/G100SP-17N3-256M.manifest
-[n6-ram]: https://github.com/Heroicus/ZWRT-G100S-17N3/releases/download/v4.0.3/G100SP-17N6-512M-transit.itb
-[n6-bin]: https://github.com/Heroicus/ZWRT-G100S-17N3/releases/download/v4.0.3/G100SP-17N6-512M-sysupgrade.bin
-[n6-pkgs]: https://github.com/Heroicus/ZWRT-G100S-17N3/releases/download/v4.0.3/G100SP-17N6-512M.manifest
-[kmods]: https://heroicus.github.io/ZWRT-G100S-17N3/kmods/v4.0.3/packages.adb
+[sums]: https://github.com/Heroicus/ZWRT-G100S-17N3/releases/download/v4.0.4/SHA256SUMS.txt
+[n3-512-bin]: https://github.com/Heroicus/ZWRT-G100S-17N3/releases/download/v4.0.4/G100SP-17N3-512M-sysupgrade.bin
+[n3-512-ram]: https://github.com/Heroicus/ZWRT-G100S-17N3/releases/download/v4.0.4/G100SP-17N3-512M-transit.itb
+[n3-512-pkgs]: https://github.com/Heroicus/ZWRT-G100S-17N3/releases/download/v4.0.4/G100SP-17N3-512M.manifest
+[n3-256-bin]: https://github.com/Heroicus/ZWRT-G100S-17N3/releases/download/v4.0.4/G100SP-17N3-256M-sysupgrade.bin
+[n3-256-ram]: https://github.com/Heroicus/ZWRT-G100S-17N3/releases/download/v4.0.4/G100SP-17N3-256M-transit.itb
+[n3-256-pkgs]: https://github.com/Heroicus/ZWRT-G100S-17N3/releases/download/v4.0.4/G100SP-17N3-256M.manifest
+[n6-ram]: https://github.com/Heroicus/ZWRT-G100S-17N3/releases/download/v4.0.4/G100SP-17N6-512M-transit.itb
+[n6-bin]: https://github.com/Heroicus/ZWRT-G100S-17N3/releases/download/v4.0.4/G100SP-17N6-512M-sysupgrade.bin
+[n6-pkgs]: https://github.com/Heroicus/ZWRT-G100S-17N3/releases/download/v4.0.4/G100SP-17N6-512M.manifest
+[kmods]: https://heroicus.github.io/ZWRT-G100S-17N3/kmods/v4.0.4/packages.adb
 [ota]: https://heroicus.github.io/ZWRT-G100S-17N3/ota/latest.json
 [ota-sig]: https://heroicus.github.io/ZWRT-G100S-17N3/ota/latest.json.sig

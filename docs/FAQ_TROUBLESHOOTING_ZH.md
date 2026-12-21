@@ -1,7 +1,7 @@
 # FerroOS 4.0 常见问题与排障速查手册（提问前必读）
 
 > **90% 的“进不去后台 / 密码不对 / 拨不上号 / 网速跑不满 / 没软件中心”问题都能在下面 3 分钟内直接解决。**
-> 提问或提交 Issue 前，请先对照本页核查并确认已升级到最新版 **[FerroOS v4.0.3](https://github.com/Heroicus/ZWRT-G100S-17N3/releases/latest)**。
+> 提问或提交 Issue 前，请先对照本页核查并确认已升级到最新版 **[FerroOS v4.0.4](https://github.com/Heroicus/ZWRT-G100S-17N3/releases/latest)**。
 
 ---
 
@@ -40,6 +40,11 @@
   passwd
   zte-ota check --force && zte-ota upgrade
   ```
+
+### 1.3 远程穿透 / HTTPS 反向代理登录报 `cross-origin or scheme-downgrade login rejected`
+- 这是 `v4.0.2 / v4.0.3` 严格剥离直连 `:80` 代理头导致的已知问题，已在 **[FerroOS v4.0.4](https://github.com/Heroicus/ZWRT-G100S-17N3/releases/tag/v4.0.4)** 彻底修复：
+  - 支持 **DDNSTO、Lucky、Nginx、Caddy、Cloudflare Tunnel、FRP、Tailscale** 等 HTTPS 反代/穿透（含 `:8443` 等非标端口及改写 `Host` 的反代）正常登录与保存配置；
+  - 升级方式：局域网打开后台 **「系统设置 → 常规与固件」** 一键 OTA 升级至 `v4.0.4`（或 SSH 执行 `zte-ota check --force && zte-ota upgrade`）。
 
 ---
 
