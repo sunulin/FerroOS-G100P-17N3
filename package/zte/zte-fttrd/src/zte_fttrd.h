@@ -27,9 +27,16 @@
  */
 #define FTTR_BURST_GAP		0x90U
 #define FTTR_QWIN_CYCLES	4U	/* quiet windows played per discovery, 250 us each */
-/* Type 3 preamble in bytes (Extended_Burst_Length): before and after ranging */
-#define FTTR_T3_PRERANGED	0x28U
-#define FTTR_T3_RANGED		0x20U
+/* Type 3 preamble in bytes (Extended_Burst_Length): before and after ranging.
+ * Values from the zwrt-olt stack that was validated with real GPON slave ONUs
+ * (GPON_EXT_BURST_T3_SYNC=119, GPON_EXT_BURST_T3_OPER=17).
+ * The native 1.244G receiver locks with the long preamble both before and after
+ * ranging (ZWRT upstream #496, G7615V2); with the short post-ranging value a
+ * slave ranges but its upstream bursts are not received cleanly.
+ */
+#define FTTR_T3_PRERANGED	119U
+#define FTTR_T3_RANGED		17U
+#define FTTR_T3_NATIVE		119U
 /* Bits added to the calculated EqD when the receiver oversamples twice: it moves
  * bursts that would sit on the edge between two samples.
  */
@@ -139,10 +146,12 @@ enum fttr_lease_state {
 #define ZX201_REG_DBA_PLO_BYTE_G2	0x030adcU /* dba_plo_byte1_g2: upstream PLO length, set 2 */
 #define ZX201_REG_DBA_CHS		0x030b00U /* dba_chs: BIT2=sn_end,BIT1=tbl_ack,BIT0=ch_sel */
 /* PUB / URSM registers (mod=4 -> SPI 0x040000) */
-#define ZX201_REG_URSM_IND_CMD		0x040005U /* ursm_ind_cmd: [29]=rw(0=WR),[28:20]=mem_id,[19:0]=addr */
-#define ZX201_REG_URSM_IND_STA		0x040006U /* ursm_ind_sta: BIT0=done */
-#define ZX201_REG_URSM_IND_DATA0	0x040007U /* ursm_ind_data0 */
-#define ZX201_REG_RSMCON_0		0x040009U /* rsmcon_0: BIT4=omci_crc_en0,BIT0=rsm_en0 */
+#define ZX201_REG_URSM_IND_CMD		0x041005U /* ursm_ind_cmd: [29]=rw(0=WR),[28:20]=mem_id,[19:0]=addr */
+#define ZX201_REG_URSM_IND_STA		0x041006U /* ursm_ind_sta: BIT0=done */
+#define ZX201_REG_URSM_IND_DATA0	0x041007U /* ursm_ind_data0 */
+#define ZX201_REG_URSM_CFG_LEN_0	0x041008U /* gpon0_minps[25:16], gpon0_maxps[13:0] */
+#define ZX201_REG_RSMCON_0		0x041009U /* rsmcon_0: BIT4=omci_crc_en0,BIT0=rsm_en0 */
+#define ZX201_REG_URSM_OMCFG_0		0x04100aU /* gpon0_omci_minps/maxps */
 #define ZX201_REG_MOPC_EN		0x040313U /* mopc_en: BIT0=1 lets reassembled upstream packets out */
 #define ZX201_REG_OMCI_CFG_DAH		0x050002U /* mod=1 raw=0x408 */
 #define ZX201_REG_OMCI_CFG_DAL_SAH	0x050003U /* mod=1 raw=0x40c */
@@ -331,6 +340,10 @@ bool zx201_olt_poll_ploam_and_ranging(struct fttr_ctx *ctx);
 int zx201_olt_isolate_onu(struct fttr_ctx *ctx, uint8_t onu_id, bool isolate);
 int zx201_olt_reboot_onu(struct fttr_ctx *ctx, uint8_t onu_id);
 void zx201_led_update(struct fttr_ctx *ctx);
+int zx201_olt_tune(struct fttr_ctx *ctx);
+int zx201_olt_probe(struct fttr_ctx *ctx, int reps, const char *spec);
+int zx201_olt_qw(struct fttr_ctx *ctx, int reps, int gap_ms);
+int zx201_olt_rawdump(struct fttr_ctx *ctx, int reps, const char *spec);
 
 /* omci_olt.c */
 int omci_olt_open(struct fttr_ctx *ctx);

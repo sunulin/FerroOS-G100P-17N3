@@ -106,6 +106,7 @@ zx201_init_fttr_gpios_locked() stock GPIO init, and 1.244G GPON profile.
  	    (reg >= 0x440000 && reg <= 0x441fff) ||
 -	    (reg >= 0x050000 && reg <= 0x050fff) || reg == 0x0b0035)
 +	    (reg >= 0x050000 && reg <= 0x050fff) ||
++	    (reg >= 0x060000 && reg <= 0x060134) ||
 +	    reg == ZX201_INNERPORT_XMAC0_ERR)
 +		return true;
 +
@@ -130,7 +131,6 @@ zx201_init_fttr_gpios_locked() stock GPIO init, and 1.244G GPON profile.
 +	return reg <= ZX201_REG_OPTICAL_STATE ||
 +	       reg == ZX201_ID_REG ||
 +	       reg == ZX201_REG_MINIOLT_TX_DIS ||
-+	       (reg >= 0x060000 && reg <= 0x060134) ||
 +	       reg == ZX201_INNERPORT_STATUS ||
 +	       reg == ZX201_INNERPORT_XMAC1_ERR ||
 +	       reg == ZX201_INNERPORT_MAC ||

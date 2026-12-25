@@ -18,16 +18,18 @@ g100_layout() {
 	local kbase ubase usize dt_board
 	board="$(zte_board_name)"
 	[ "$board" != zte,zxen-g100s-17n3 ] || board=zte,g100s-17n3
+	[ "$board" != zte,zxen-g100p-n3 ] || board=zte,g100p-n3
 	case "$board" in
 		zte,g100p-17n3-256m)
 			compat=1.0; kbase=0x01700000; ubase=0x02700000; usize=0x0d500000 ;;
-		zte,g100s-17n3|zte,g100p-17n6)
+		zte,g100s-17n3|zte,g100p-17n6|zte,g100p-n3)
 			compat=2.0; kbase=0x01c00000; ubase=0x02c00000; usize=0x1d000000 ;;
 		*) return 1 ;;
 	esac
 	if [ -r /proc/device-tree/compatible ]; then
 		dt_board="$(tr '\000' '\n' </proc/device-tree/compatible | head -n 1)"
 		[ "$dt_board" != zte,zxen-g100s-17n3 ] || dt_board=zte,g100s-17n3
+		[ "$dt_board" != zte,zxen-g100p-n3 ] || dt_board=zte,g100p-n3
 		[ "$board" = "$dt_board" ] || return 1
 	fi
 	kmtd="$(find_mtd_index kernel)"
@@ -55,7 +57,7 @@ g100_archive() {
 	awk -v board="$board" '
 		$0 == board { found=1; next }
 		{ sub(/^zte_/, "zte,") }
-		$0 == board || (board == "zte,g100s-17n3" && $0 == "zte,zxen-g100s-17n3") { next }
+		$0 == board || (board == "zte,g100s-17n3" && $0 == "zte,zxen-g100s-17n3") || (board == "zte,g100p-n3" && $0 == "zte,zxen-g100p-n3") { next }
 		{ bad=1 }
 		END { exit (!found || bad) }
 	' "$work/boards" || return 1

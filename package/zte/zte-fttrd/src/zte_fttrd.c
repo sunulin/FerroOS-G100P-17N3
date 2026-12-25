@@ -428,6 +428,15 @@ static void poll_timer_cb(struct uloop_timeout *t)
 			}
 		}
 		next_ms = ranging_pending ? 150 : 2000;
+		/* OMCI is stop-and-wait and every request needs the BWmap
+		 * refresh of a poll tick: poll fast while a slave provisions.
+		 */
+		for (int i = 0; i < FTTR_MAX_ONUS; i++) {
+			if (g_ctx.onus[i].present && g_ctx.onus[i].prov_phase) {
+				next_ms = 250;
+				break;
+			}
+		}
 	} else {
 		/* Issue #136 lesson: smooth Quiet Window backoff with 0 slave ONUs */
 		if (g_ctx.idle_ticks < 32U)
@@ -471,6 +480,77 @@ int main(int argc, char **argv)
 		printf("R 0x%06x = 0x%08x (rc=%d)\n", addr, rv, rrc);
 		close(tmp.periph_fd);
 		return rrc == 0 ? 0 : 1;
+	}
+
+
+	if (argc >= 3 && strcmp(argv[1], "--qw") == 0) {
+		struct fttr_ctx tmp;
+
+		memset(&tmp, 0, sizeof(tmp));
+		tmp.periph_fd = open("/dev/peripheral", O_RDWR | O_CLOEXEC);
+		if (tmp.periph_fd < 0) {
+			fprintf(stderr, "zte-fttrd: open /dev/peripheral failed: %s\n",
+				strerror(errno));
+			return 1;
+		}
+		int r = zx201_olt_qw(&tmp, atoi(argv[2]),
+				     argc >= 4 ? atoi(argv[3]) : 300);
+		close(tmp.periph_fd);
+		return r;
+	}
+
+	if (argc > 1 && strcmp(argv[1], "--tune") == 0) {
+		memset(&g_ctx, 0, sizeof(g_ctx));
+		g_ctx.periph_fd = -1;
+		g_ctx.omci_sock = -1;
+		g_ctx.bosa.i2c_fd = -1;
+		g_ctx.bosa.last_lut_idx = -1;
+		g_ctx.rogue_slot = -1;
+		uloop_init();
+		load_uci_config(&g_ctx);
+		write_sysfs_str("/sys/bus/spi/devices/spi1.0/miniolt_power", "gpon\n");
+		usleep(50000);
+		fttr_sync_datapath_sysfs(&g_ctx, true);
+		if (zx201_olt_hw_init(&g_ctx) == 0 && ux3326_init(&g_ctx) == 0 &&
+		    g_ctx.bosa.calibrated) {
+			(void)zx201_olt_set_laser(&g_ctx, true);
+			usleep(5000);
+			zx201_olt_tune(&g_ctx);
+		}
+		(void)zx201_olt_set_laser(&g_ctx, false);
+		ux3326_close(&g_ctx);
+		if (g_ctx.periph_fd >= 0)
+			close(g_ctx.periph_fd);
+		return 0;
+	}
+
+	if (argc >= 4 && (strcmp(argv[1], "--probe") == 0 ||
+			  strcmp(argv[1], "--rawdump") == 0)) {
+		memset(&g_ctx, 0, sizeof(g_ctx));
+		g_ctx.periph_fd = -1;
+		g_ctx.omci_sock = -1;
+		g_ctx.bosa.i2c_fd = -1;
+		g_ctx.bosa.last_lut_idx = -1;
+		g_ctx.rogue_slot = -1;
+		uloop_init();
+		load_uci_config(&g_ctx);
+		write_sysfs_str("/sys/bus/spi/devices/spi1.0/miniolt_power", "gpon\n");
+		usleep(50000);
+		fttr_sync_datapath_sysfs(&g_ctx, true);
+		if (zx201_olt_hw_init(&g_ctx) == 0 && ux3326_init(&g_ctx) == 0 &&
+		    g_ctx.bosa.calibrated) {
+			(void)zx201_olt_set_laser(&g_ctx, true);
+			usleep(5000);
+			if (strcmp(argv[1], "--rawdump") == 0)
+				(void)zx201_olt_rawdump(&g_ctx, atoi(argv[2]), argv[3]);
+			else
+				(void)zx201_olt_probe(&g_ctx, atoi(argv[2]), argv[3]);
+		}
+		(void)zx201_olt_set_laser(&g_ctx, false);
+		ux3326_close(&g_ctx);
+		if (g_ctx.periph_fd >= 0)
+			close(g_ctx.periph_fd);
+		return 0;
 	}
 
 	memset(&g_ctx, 0, sizeof(g_ctx));

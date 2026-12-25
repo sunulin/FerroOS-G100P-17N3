@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+/*
+ * EXPERIMENTAL ZTE ZXEN G100P-N3 (Wi-Fi 6 AX3000) device tree.
+ *
+ * Identity and major hardware verified from the stock system via its read-only
+ * root shell (V2.0.0P6T2 web UI + temporary factory telnet, 2026-12-21):
+ *
+ *  - ZX279133 (2x Cortex-A53), 512 MiB RAM, vid=2 in the stock cmdline.
+ *  - 512 MiB SPI-NAND, 4096-byte page, 256-byte OOB, 256 KiB eraseblock.
+ *  - MediaTek MT7916 Wi-Fi 6 on two one-lane PCIe root complexes:
+ *    14c3:790a and 14c3:7906, stock module mt7916.
+ *  - GN28L95 upstream BOSA and UX3326 downstream BoB are loaded by stock;
+ *    RTL8226B / ZX279051 switch functions are present.
+ *  - The stock flash table (dual-slot) is documented in
+ *    docs/G100P-N3-device-facts.md.  This DTS defines the target 464 MiB
+ *    single-UBI layout: 16 MiB kernel @ 0x1c00000 and 464 MiB ubi @
+ *    0x2c00000, preserving the first 28 MiB and the last 4 MiB BBT tail.
+ *    Writing this layout destroys the stock dual-rootfs/framework/plugin
+ *    data.  The no-auto-UBI RAM transit variant lives in the -migrate DTS.
+ *  - The combinational 2.5G mux, GE port-to-label map, LED/key GPIOs and
+ *    WLAN power/reset wiring are still CANDIDATES inherited from G100S-17N3.
+ *    The inherited gpio-leds and PON control are disabled below.
+ *
+ * The optical/laser/LED control is intentionally still disabled; do not
+ * present this as a fully verified gateway.  A flashable sysupgrade image is
+ * built only after the one-shot RAM transit boot and readback checks pass.
+ */
+#include "zx279133-zte-g100s-17n3.dts"
+
+/ {
+	model = "ZTE ZXEN G100P-N3";
+	compatible = "zte,g100p-n3", "zte,zx279133";
+
+	reserved-memory {
+		/* Candidate 32 MiB MT7916 WOE destination arena, as G7615AV5. */
+		woe_ddr_reserved: buffer@93000000 {
+			reg = <0x0 0x93000000 0x0 0x02000000>;
+			no-map;
+		};
+	};
+
+	soc {
+		/*
+		 * vid=2 comes from the stock /proc/cmdline.  The stock DT has
+		 * no bdinfo node, so this node supplies the metadata fallback.
+		 */
+		bdinfo@0 {
+			compatible = "zxic,zx279133-board", "zxic,zx-board";
+			board_info_id = <0x02>;
+			board_info_name = "G100P-N3", "V2.0";
+		};
+	};
+};
+
+/*
+ * MT7916 DBDC Wi-Fi 6: G7615AV5 uses two independent one-lane PCIe root
+ * complexes.  The inherited G100S tree put MT7993 on a two-lane PCIe0;
+ * restore one lane and remove that MT7993 child before enabling PCIe1.
+ * Stock PCI enumeration confirms 14c3:790a on root 0 and 14c3:7906 on
+ * root 1; WLAN power/reset wiring still needs board-level verification.
+ */
+&pcie0 {
+	num-lanes = <1>;
+	/delete-node/ pcie@0,0;
+};
+
+&msi1 {
+	status = "okay";
+};
+
+&pcie1 {
+	status = "okay";
+};
+
+&woe {
+	memory-region = <&woe_ddr_reserved>;
+	status = "okay";
+};
+
+/*
+ * Until the N3 optical/LED wiring is measured, keep the inherited G100S
+ * laser-power and LED pins out of this image.  Same precaution as the
+ * upstream 17N6 migrate DTS: drop the PON power hog, do not claim an
+ * unverified TX-disable line and do not register unverified LEDs.
+ */
+&gpio2 {
+	/delete-node/ pon-power-hog;
+};
+
+&pon_port {
+	/delete-property/ txp-gpios;
+	status = "disabled";
+};
+
+/*
+ * G100P-N3 uses the same PCA9535 (2-0021) LED expander wiring as the
+ * G100S-17N3 tree it inherits from: line 0 = power, 1 = PON, 2 = LOS,
+ * 3 = OLT/FTTR, 4 = VPN, 5 = WLAN, 6/7 = system green/red, 10..14 = LAN.
+ * The inherited gpio-leds node is therefore kept enabled so the kernel
+ * registers every LED (power/PON/LOS/WLAN/LAN ...) again.  Only the
+ * unverified PON uplink power hog is dropped.
+ */
+/ {
+	gpio-leds {
+		status = "okay";
+	};
+};
+
+/*
+ * Front-panel LAN port order measured on a G100P-N3 unit by carrier
+ * port-walk (2026-12-22):
+ *   内网1/外网L 2.5GE = lan1 (ZX279201 XMAC3, unchanged)
+ *   内网2 = direct_ge_ports port@0, 内网3 = port@1,
+ *   内网4 = port@2, 内网5 = port@3.
+ * The inherited 17N3 labels (lan5/lan2/lan3/lan4) put the wrong name
+ * behind every 1G socket, so relabel the four SoC GE ports to match the
+ * silkscreen; the label set (lan1..lan5) is unchanged, so /etc/config/network
+ * and /etc/board.json stay valid.
+ */
+&direct_ge_ports {
+	port@0 {
+		label = "lan2";
+	};
+
+	port@1 {
+		label = "lan3";
+	};
+
+	port@2 {
+		label = "lan4";
+	};
+
+	port@3 {
+		label = "lan5";
+	};
+};
+
+/*
+ * LAN LED lamps measured by driving each PCA9535 line (2026-12-22):
+ *   2-0021 line 10 = 内网1 (lan1), line 12 = 内网2 (lan2),
+ *   line 13 = 内网3 (lan3),   line 14 = 内网4 (lan4).
+ * The inherited labels named them lan1/lan5/lan2/lan3 (the 17N3 port
+ * naming), which no longer matches after the port@N relabel above.
+ * 内网5 (lan5) has no lamp on the 2-0021 expander: its LED sits on the second
+ * PCA9535 @ 0x22 (pca9535_1, line 0, active low) - see below.
+ * 2-0021 line 3 drives the downstream FTTR optical indicator, so expose it
+ * as green:fttr, the sysfs path zte-fttrd drives.
+ */
+&led_lan5 {
+	label = "green:lan2";
+	function-enumerator = <2>;
+};
+
+&led_lan2 {
+	label = "green:lan3";
+	function-enumerator = <3>;
+};
+
+&led_lan3 {
+	label = "green:lan4";
+	function-enumerator = <4>;
+};
+
+&led_olt {
+	label = "green:fttr";
+};
+
+/*
+ * Enable the second expander. Only line 0 (内网5's LED) is claimed; lines
+ * 6..8 carry the MT7916 rails/reset and lines 1..4 the 语音1..4 lamps, and
+ * are left exactly as U-Boot programmed them: the pca953x driver writes
+ * nothing to the output registers on probe (verified on hardware - binding
+ * 2-0022 and toggling line 0 leaves Wi-Fi untouched).
+ */
+&pca9535_1 {
+	status = "okay";
+};
+
+/ {
+	gpio-leds {
+		led_lan5_p22: led-lan5-p22 {
+			label = "green:lan5";
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_LAN;
+			function-enumerator = <5>;
+			gpios = <&pca9535_1 0 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+	};
+};
+
+/*
+ * The 464 MiB migration needs to update the environment from Linux (as the
+ * Heroicus 464M images do): the next bootcmd is written after the RAM image
+ * is validated and the final sysupgrade only rewrites the environment when
+ * the boot loader's fallback has been armed.  Keep only this 512 KiB
+ * u-boot-env window writable; the boot loader and remaining calibration
+ * partitions stay read-only.
+ */
+&spifc {
+	flash@0 {
+		partitions {
+			partition@300000 {
+				/delete-property/ read-only;
+			};
+		};
+	};
+};

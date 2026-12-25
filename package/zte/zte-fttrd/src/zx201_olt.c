@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <glob.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
@@ -317,6 +318,15 @@ static void zx201_urx_set_lead(struct fttr_ctx *ctx, uint32_t lead)
 				      ZX201_PONRST_2X(lead));
 }
 
+/* Type 3 preamble before or after ranging, in bytes */
+static uint8_t zx201_t3_default(const struct fttr_ctx *ctx, bool ranged)
+{
+	if (!ctx->urx_2x)
+		return FTTR_T3_NATIVE;
+	return ranged ? FTTR_T3_RANGED : FTTR_T3_PRERANGED;
+}
+
+
 /*
  * A slave ONU transmits at 1.244G, but the ZX279201A PON SerDes profile
  * (mode_gpon_syn_cfg_201) samples the upstream at 2.488G. The GPON MAC then has
@@ -349,14 +359,259 @@ static int zx201_urx_apply_rate(struct fttr_ctx *ctx, uint32_t id)
 
 	if (zx201_reg_read(ctx, ZX201_REG_PON_SERDES_RATE, &rate) < 0)
 		return -EIO;
+	/*
+	 * Some ZX279201 companion batches (G100P-N3, chip_id reads 0xffffffff)
+	 * do not implement greg_xgpon_sel[11:10] (oversampling_sel /
+	 * gpon_sym_sel). Without them the GPON MAC cannot decimate a 2x
+	 * oversampled upstream: bursts are seen but every PLOAMu fails its CRC
+	 * with a non-zero delimiter bit shift. Such companions must receive at
+	 * the native 1.244G rate (PON SerDes rate register BIT25 = 1).
+	 */
+	if (!(rate & (1U << 25)) &&
+	    zx201_reg_read(ctx, ZX201_REG_GREG_XGPON_SEL, &sel) == 0) {
+		uint32_t probe = sel | (1U << 11) | (1U << 10);
+		uint32_t free_sel = sel;
+
+		(void)zx201_reg_write(ctx, ZX201_REG_GREG_XGPON_SEL, probe);
+		if (zx201_reg_read(ctx, ZX201_REG_GREG_XGPON_SEL, &probe) == 0 &&
+		    !(probe & ((1U << 11) | (1U << 10)))) {
+			if (zx201_reg_write(ctx, ZX201_REG_PON_SERDES_RATE,
+					    rate | (1U << 25)) == 0) {
+				usleep(20000);
+				(void)zx201_reg_read(ctx, ZX201_REG_PON_SERDES_RATE,
+						     &rate);
+				fprintf(stderr,
+					"zte-fttrd: companion has no 2x oversampling control, PON RX switched to native 1.244G (serdes=0x%08x)\n",
+					rate);
+			} else {
+				fprintf(stderr,
+					"zte-fttrd: companion has no 2x oversampling control and the SerDes write failed\n");
+			}
+		}
+		(void)zx201_reg_write(ctx, ZX201_REG_GREG_XGPON_SEL, free_sel);
+	}
 
 	ctx->urx_2x = !(rate & (1U << 25));
 	if (!ctx->urx_2x) {
+		/*
+		 * Full native 1.244G SerDes profile (ZWRT upstream
+		 * 433-mfd-zx279201, zx201_pon_gpon_profile_v2, G7615V2). The
+		 * FerroOS kernel only carries the 2x (0x201d) profile plus a
+		 * 3-register 1.244G override, so flipping BIT25 alone leaves the
+		 * analog half (PLL/CDR/eye) at the 2.488G-sampling values.
+		 */
+		static const struct {
+			uint32_t reg, val;
+		} serdes_v2[] = {
+			{ 0x060000, 0xe0000004 }, { 0x060004, 0x50a840a1 },
+			{ 0x060008, 0x013e860f }, { 0x06000c, 0x06c0c253 },
+			{ 0x060010, 0x00000048 }, { 0x060014, 0x1f006103 },
+			{ 0x060018, 0x007f8000 }, { 0x06001c, 0x00230420 },
+			{ 0x060020, 0x80000100 }, { 0x060024, 0x00030000 },
+			{ 0x060028, 0x0c633830 }, { 0x06002c, 0x00000007 },
+			{ 0x060030, 0x00000020 }, { 0x060034, 0x0d99e000 },
+			{ 0x060038, 0x00000008 }, { 0x06003c, 0x00ff0000 },
+			{ 0x060040, 0x05a8d100 }, { 0x060044, 0x00000200 },
+			{ 0x060048, 0x0704eb2a }, { 0x06004c, 0x62002200 },
+			{ 0x060050, 0x34000003 }, { 0x060054, 0x00000100 },
+			{ 0x060058, 0x00000080 }, { 0x06005c, 0x00000000 },
+			{ 0x060060, 0x200554a8 }, { 0x060064, 0x63f48091 },
+			{ 0x060068, 0x01000000 }, { 0x06006c, 0x10cb3b00 },
+			{ 0x060070, 0xa9004000 }, { 0x060074, 0x10670002 },
+			{ 0x060078, 0x000000da }, { 0x06007c, 0xf20000c8 },
+			{ 0x060080, 0x103f103f }, { 0x060084, 0x01000200 },
+			{ 0x060088, 0x00020001 }, { 0x06008c, 0x10000000 },
+			{ 0x060090, 0x0000201c }, { 0x060094, 0x00000100 },
+			{ 0x060098, 0x000000ff }, { 0x06009c, 0xf0f0f000 },
+			{ 0x0600a0, 0xf0f0f0f0 }, { 0x0600a4, 0x07f0f0f0 },
+			{ 0x0600a8, 0x32000818 }, { 0x0600ac, 0x40002000 },
+			{ 0x0600b0, 0x0000000c }, { 0x0600b4, 0x01000000 },
+			{ 0x0600b8, 0x00000080 }, { 0x0600bc, 0x00010000 },
+			{ 0x0600c0, 0x00b0e848 },
+		};
+		uint32_t ctrl = 0, pll = 0;
+
+		for (size_t i = 0; i < sizeof(serdes_v2) / sizeof(serdes_v2[0]); i++)
+			(void)zx201_reg_write(ctx, serdes_v2[i].reg, serdes_v2[i].val);
+		/* PON_CTRL: re-enable the block, then wait for the PLL lock (as the kernel) */
+		if (zx201_reg_read(ctx, 0x060054U, &ctrl) == 0)
+			(void)zx201_reg_write(ctx, 0x060054U, ctrl | 1U);
+		for (int t = 0; t < 100; t++) {
+			if (zx201_reg_read(ctx, 0x0600d0U, &pll) == 0 && (pll & 1U))
+				break;
+			usleep(2000);
+		}
+		(void)zx201_reg_read(ctx, ZX201_REG_PON_SERDES_RATE, &rate);
+		fprintf(stderr,
+			"zte-fttrd: SerDes v2 1.244G profile applied (rate=0x%08x pll=0x%08x)\n",
+			rate, pll);
+
+		/*
+		 * Native 1.244G RX: values and order found on a G7615V2
+		 * (ZWRT upstream #496/#323). With the window/reset set used
+		 * here before a slave reached O5 but none of its bursts was
+		 * received cleanly afterwards.
+		 */
+		static const struct {
+			uint32_t reg, val;
+			const char *name;
+		} native[] = {
+			{ ZX201_REG_URX_WIN_CFG, 0x00041f1bU, "wincfg" },
+			/* disabled: { ZX201_REG_URX_OPT_RSTCFG, 0x000d0034U, "opt_rstcfg" }, */
+			/* disabled: { ZX201_REG_URX_BCDR_RSTCFG, 0x0000142fU, "bcdr_rstcfg" }, */
+			{ ZX201_REG_URX_PONRST, 0xa62c9937U, "ponrst" },
+		};
+		uint32_t pon201 = 0, back = 0;
+
+		/*
+		 * greg_xgpon_sel[11:10] exists only on some companion batches
+		 * (not on the G100P-N3 one), so set them only where they stick.
+		 */
+		if (zx201_reg_read(ctx, ZX201_REG_GREG_XGPON_SEL, &sel) == 0) {
+			(void)zx201_reg_write(ctx, ZX201_REG_GREG_XGPON_SEL,
+					      sel | (3U << 10));
+			if (zx201_reg_read(ctx, ZX201_REG_GREG_XGPON_SEL, &back) == 0 &&
+			    (back & (3U << 10)) != (3U << 10))
+				(void)zx201_reg_write(ctx, ZX201_REG_GREG_XGPON_SEL, sel);
+		}
+		for (size_t i = 0; i < sizeof(native) / sizeof(native[0]); i++) {
+			if (zx201_write_checked(ctx, native[i].reg, native[i].val,
+						id, native[i].name) < 0)
+				return -EIO;
+		}
+		/*
+		 * Extra URX/PON settings read back from a stock G100P-N3
+		 * (regrd over /dev/peripheral, 2026-12-24): stable non-zero
+		 * values that FerroOS never wrote before.
+		 */
+		static const struct {
+			uint32_t reg, val;
+		} stock_extra[] = {
+			{ 0x30400U, 0x00000036U },
+			{ 0x30405U, 0x10300003U },
+			{ 0x30406U, 0x00000001U },
+			{ 0x30410U, 0xb6ab31e0U },
+			{ 0x30412U, 0x000003e8U },
+			{ 0x30413U, 0x00c00080U },
+			{ 0x30414U, 0x000000b6U },
+			{ 0x30415U, 0xab31e055U },
+			{ 0x30417U, 0x00000020U },
+			{ 0x30421U, 0x00000002U },
+			{ 0x30422U, 0x00000001U },
+			{ 0x30423U, 0x00000001U },
+			{ 0x30424U, 0x00000001U },
+			{ 0x30425U, 0x00000001U },
+			{ 0x30426U, 0x00000001U },
+			{ 0x30427U, 0x00000001U },
+			{ 0x30428U, 0x00000001U },
+			{ 0x30429U, 0x00000001U },
+			{ 0x3042aU, 0x00000001U },
+			{ 0x3042bU, 0x00000001U },
+			{ 0x3042cU, 0x00000001U },
+			{ 0x3042dU, 0x00000001U },
+			{ 0x3042eU, 0x00000001U },
+			{ 0x3042fU, 0x00000001U },
+			{ 0x30436U, 0x128a17f6U },
+			{ 0x30437U, 0x128a17f6U },
+			{ 0x3043aU, 0x00070001U },
+			{ 0x3043dU, 0x00000100U },
+			{ 0x3043fU, 0x00000001U },
+			{ 0x30458U, 0x00220001U },
+			{ 0x30459U, 0x00220001U },
+			{ 0x3045aU, 0x00220001U },
+			{ 0x3045bU, 0x00220001U },
+			{ 0x304a0U, 0x00000006U },
+			{ 0x304a1U, 0xff147711U },
+			{ 0x304b5U, 0x00000010U },
+			{ 0x304c7U, 0x00010002U },
+			{ 0x304c8U, 0x00010001U },
+			{ 0x304c9U, 0x00010001U },
+			{ 0x304caU, 0x00010001U },
+			{ 0x304cbU, 0x00010001U },
+			{ 0x304ccU, 0x00010001U },
+			{ 0x304cdU, 0x00010001U },
+			{ 0x304ceU, 0x00010001U },
+			{ 0x304cfU, 0x00010001U },
+			{ 0x304d0U, 0x00010001U },
+			{ 0x304d1U, 0x00010001U },
+			{ 0x304d2U, 0x00010001U },
+			{ 0x304d3U, 0x00010001U },
+			{ 0x304d4U, 0x00010001U },
+			{ 0x304d5U, 0x00010001U },
+			{ 0x304d6U, 0x00010001U },
+			{ 0x304d7U, 0x00010001U },
+			{ 0x304d8U, 0x00010001U },
+			{ 0x304d9U, 0x00010001U },
+			{ 0x304daU, 0x00010001U },
+			{ 0x304dbU, 0x00010001U },
+			{ 0x304dcU, 0x00010001U },
+			{ 0x304ddU, 0x00010001U },
+			{ 0x304deU, 0x00010001U },
+			{ 0x304dfU, 0x00010001U },
+			{ 0x304e0U, 0x00010001U },
+			{ 0x304e1U, 0x00010004U },
+			{ 0x304e2U, 0x00010004U },
+			{ 0x304e3U, 0x00010040U },
+			{ 0x304e4U, 0x00010004U },
+			{ 0x304e5U, 0x00010004U },
+			{ 0x304e6U, 0x00010004U },
+			{ 0x304e7U, 0x00010004U },
+			{ 0x304e8U, 0x00010004U },
+			{ 0x304e9U, 0x00010004U },
+			{ 0x304eaU, 0x00010001U },
+			{ 0x304ebU, 0x00010014U },
+			{ 0x304ecU, 0x00010015U },
+			{ 0x304edU, 0x00000008U },
+			{ 0x304efU, 0x00000003U },
+			{ 0x30a05U, 0x10300001U },
+			{ 0x30a06U, 0x00000001U },
+			{ 0x30a08U, 0x63200000U },
+			{ 0x30a44U, 0x00010101U },
+			{ 0x30a45U, 0x00000001U },
+			{ 0x30a89U, 0x00000007U },
+			{ 0x30a8aU, 0x00010001U },
+			{ 0x30a8bU, 0x00001fffU },
+			{ 0x30ac0U, 0x00040300U },
+			{ 0x30ac1U, 0x5528202cU },
+			{ 0x30ac2U, 0x00000002U },
+			{ 0x30ac3U, 0x0012fc04U },
+			{ 0x30ac4U, 0x201fff00U },
+			{ 0x30ac5U, 0x00012ef4U },
+			{ 0x30ac6U, 0x0000959cU },
+			{ 0x30ac7U, 0x20000177U },
+			{ 0x30ac8U, 0x00112c6cU },
+			{ 0x30ac9U, 0x0000970bU },
+			{ 0x30acaU, 0x00000820U },
+			{ 0x30acbU, 0x00000001U },
+			{ 0x30accU, 0x6411b4c3U },
+			{ 0x30acdU, 0x00000051U },
+			{ 0x30aceU, 0x00000032U },
+			{ 0x30acfU, 0x1fff0100U },
+			{ 0x30ad1U, 0x0000027fU },
+			{ 0x30ad2U, 0x00000003U },
+			{ 0x30ad3U, 0x00000003U },
+			{ 0x30ad4U, 0x31013100U },
+			{ 0x30ad5U, 0x7f007f00U },
+			{ 0x30ad6U, 0x7f007f00U },
+			{ 0x30ad7U, 0x7f007f00U },
+			{ 0x30ad8U, 0x7f007f00U },
+			{ 0x30ad9U, 0x00000500U },
+			{ 0x30adcU, 0x21002100U },
+		};
+
+		if (0) /* disabled for clean v7-equivalent test */
+			for (size_t i = 29; i < sizeof(stock_extra) / sizeof(stock_extra[0]); i++)
+				(void)zx201_reg_write(ctx, stock_extra[i].reg, stock_extra[i].val);
+
+		/* urx2urc_sym_mode_sel, latched after the BCDR settings (as upstream) */
+		if (zx201_reg_read(ctx, ZX201_REG_URX_PON_201, &pon201) == 0) {
+			(void)zx201_reg_write(ctx, ZX201_REG_URX_PON_201, pon201 | (1U << 18));
+			if (zx201_reg_read(ctx, ZX201_REG_URX_PON_201, &back) == 0 &&
+			    !(back & (1U << 18)))
+				fprintf(stderr, "zte-fttrd: pon_201 BIT18 not writable (0x%08x)\n", back);
+		}
 		fprintf(stderr, "zte-fttrd: upstream RX 1.244G native (serdes=0x%08x)\n",
 			rate);
-		if (zx201_write_checked(ctx, ZX201_REG_URX_WIN_CFG, 0x2f29ffffU, id, "wincfg") < 0 ||
-		    zx201_write_checked(ctx, ZX201_REG_URX_PONRST, 0x90228300U, id, "ponrst") < 0)
-			return -EIO;
 		return 0;
 	}
 
@@ -431,6 +686,50 @@ int zx201_olt_hw_init(struct fttr_ctx *ctx)
 		goto fail_wedge;
 	}
 
+	/* ---- zwrt-olt Stage A/B (live-validated on G100S-17N3 with real GPON
+	 * slave ONUs). zte-fttrd previously skipped all of it: GURX/GDTX kept
+	 * whatever state the bootloader left behind, and several URX registers
+	 * (0x030251, 0x030290..0x030292, 0x03020c) silently ignored writes.
+	 * Order matters: clock/mux first, then GPON MAC reset, then the rest.
+	 */
+	if (zx201_write_checked(ctx, 0x04032eU, 0x00000007U, id, "mopc_filter_epon") < 0 ||
+	    zx201_write_checked(ctx, 0x050011U, 0x00000004U, id, "bridge_cfg11") < 0 ||
+	    zx201_write_checked(ctx, 0x050009U, 0x000001ffU, id, "bridge_cfg09") < 0 ||
+	    zx201_write_checked(ctx, 0x05000aU, 0x00000001U, id, "bridge_cfg0a") < 0 ||
+	    zx201_write_checked(ctx, 0x05000bU, 0x00000001U, id, "bridge_cfg0b") < 0 ||
+	    zx201_write_checked(ctx, 0x05000cU, 0x00000001U, id, "bridge_cfg0c") < 0 ||
+	    zx201_write_checked(ctx, 0x05000dU, 0x00000003U, id, "bridge_cfg0d") < 0 ||
+	    zx201_write_checked(ctx, 0x05000eU, 0x00000001U, id, "bridge_cfg0e") < 0 ||
+	    zx201_write_checked(ctx, 0x030003U, 0x00000001U, id, "chip_test_cfg") < 0 ||
+	    zx201_write_checked(ctx, 0x030074U, 0x00000ed0U, id, "ponmac_clk_gating") < 0 ||
+	    zx201_write_checked(ctx, ZX201_REG_GREG_XGPON_SEL, 0x00000f54U, id, "xgpon_sel") < 0)
+		goto fail_wedge;
+
+	/* GPON MAC hardware + soft reset (10 ms hold each, as the factory driver) */
+	(void)zx201_reg_write(ctx, ZX201_REG_GPON_RST_HW, 1U);
+	usleep(10000);
+	(void)zx201_reg_write(ctx, ZX201_REG_GPON_RST_HW, 0U);
+	usleep(10000);
+	(void)zx201_reg_write(ctx, ZX201_REG_GPON_RST_SOFT, 1U);
+	usleep(10000);
+	(void)zx201_reg_write(ctx, ZX201_REG_GPON_RST_SOFT, 0U);
+	usleep(10000);
+
+	if (zx201_write_checked(ctx, ZX201_REG_MOPC_EN, 1U, id, "mopc_en") < 0 ||
+	    zx201_write_checked(ctx, 0x050023U, 17U, id, "xmac1_tx_short") < 0 ||
+	    zx201_write_checked(ctx, 0x050036U, 21U, id, "xmac1_rx_short") < 0 ||
+	    zx201_write_checked(ctx, ZX201_REG_URSM_CFG_LEN_0,
+				(64U << 16) | 9600U, id, "ursm_cfg_len0") < 0 ||
+	    zx201_write_checked(ctx, ZX201_REG_URSM_OMCFG_0,
+				(14U << 16) | 1980U, id, "ursm_omcfg0") < 0)
+		goto fail_wedge;
+	{
+		uint32_t em = 0;
+
+		if (zx201_reg_read(ctx, 0x0b0035U, &em) == 0 && !(em & 0x00000410U))
+			(void)zx201_reg_write(ctx, 0x0b0035U, em | 0x00000410U);
+	}
+
 	if (zx201_write_checked(ctx, ZX201_REG_GIANT_FRAME_EN, 1U, id, "giant_frame_en") < 0 ||
 	    zx201_write_checked(ctx, ZX201_REG_OPT_CTRL_CFG, 0x0000000bU, id, "opt_ctrl_cfg") < 0 ||
 	    zx201_write_checked(ctx, ZX201_REG_DTX_PSYNC_CFG, 0xb6ab31e0U, id, "psync_cfg") < 0)
@@ -465,6 +764,76 @@ int zx201_olt_hw_init(struct fttr_ctx *ctx)
 	    zx201_write_checked(ctx, ZX201_REG_ROGUE_CFG0, 0x00000000U, id, "rogue_cfg0") < 0)
 		goto fail_wedge;
 
+	/*
+	 * URX/TDBA tuning ported from the zwrt-olt stack that was validated with
+	 * real GPON slave ONUs. Without these the burst receiver never sees an
+	 * O3 ONU Serial_Number_ONU reply (observed: ugtc_burst_cnt stays 0).
+	 */
+	{
+		uint32_t v = 0;
+
+		(void)zx201_reg_write(ctx, ZX201_REG_OPT_CTRL_CFG, 0x00000008U);
+		(void)zx201_reg_write(ctx, 0x030222U, /* urx_alm_cfg */
+				      (3U << 8) | (4U << 4) | 4U);
+		(void)zx201_reg_write(ctx, 0x03020cU, 0x2fab5983U); /* delcfg1 */
+		if (zx201_reg_read(ctx, 0x03022dU, &v) == 0) /* pon_power */
+			(void)zx201_reg_write(ctx, 0x03022dU, v | (1U << 30));
+		(void)zx201_reg_write(ctx, 0x03022fU, 1U); /* plm_crc_fil_en */
+		if (!ctx->urx_2x) {
+			/* Native 1.244G RX: values the vendor xpondrvARM32 stack really
+			 * wrote on this G100P-N3 (non-A companion): the 2x-oversampled
+			 * window/BCDR set below is NOT valid here and must not be applied.
+			 */
+			(void)zx201_reg_write(ctx, ZX201_REG_URX_RXCFG, 0x0000010cU);
+		} else {
+			if (zx201_reg_read(ctx, ZX201_REG_URX_RXCFG, &v) == 0)
+				(void)zx201_reg_write(ctx, ZX201_REG_URX_RXCFG,
+						      (v & ~0x018fU) | 0x010cU);
+			(void)zx201_reg_write(ctx, 0x03028bU, 0x00010400U); /* bcdr_pre_rst */
+			(void)zx201_reg_write(ctx, ZX201_REG_URX_WIN_CFG, 0x301d211dU);
+			(void)zx201_reg_write(ctx, ZX201_REG_URX_PONRST, 0xa62e9939U);
+			(void)zx201_reg_write(ctx, 0x030224U, 0x301d211dU); /* wincfg re-latch */
+			(void)zx201_reg_write(ctx, ZX201_REG_URX_OPT_RSTCFG, 0x000d0039U);
+			(void)zx201_reg_write(ctx, 0x030291U, 0x0000142eU); /* bcdr_hard_rstcfg */
+			(void)zx201_reg_write(ctx, 0x030292U, 0x00001430U); /* bcdr_hard_setcfg */
+			(void)zx201_reg_write(ctx, ZX201_REG_URX_PONRST, 0xa62e9939U);
+			(void)zx201_reg_write(ctx, ZX201_REG_URX_PON_201, 0x07fd07ffU);
+		}
+		(void)zx201_reg_write(ctx, 0x0302bcU, 0U); /* aes_sm4 */
+		(void)zx201_reg_write(ctx, 0x030413U, 0x00c00080U); /* gdtx idle level */
+		(void)zx201_reg_write(ctx, 0x0304ecU, 0x00000015U); /* desp_in_fifo_gap */
+		if (zx201_reg_read(ctx, ZX201_REG_GREG_XGPON_SEL, &v) == 0)
+			(void)zx201_reg_write(ctx, ZX201_REG_GREG_XGPON_SEL, v | 0x100U);
+
+		/* TDBA GEM/PLO budget fields (same verified values as zwrt-olt). */
+		if (zx201_reg_read(ctx, 0x030ac0U, &v) == 0)
+			(void)zx201_reg_write(ctx, 0x030ac0U,
+					      (v & ~0x003ffffeU) | 0x00040300U);
+		if (zx201_reg_read(ctx, 0x030ac1U, &v) == 0)
+			(void)zx201_reg_write(ctx, 0x030ac1U,
+					      (v & ~0xff0000ffU) | 0x5500002cU);
+		if (zx201_reg_read(ctx, 0x030ac8U, &v) == 0)
+			(void)zx201_reg_write(ctx, 0x030ac8U,
+					      (v & ~0x000fffffU) | (1U << 20) | 0x00012c6cU);
+		(void)zx201_reg_write(ctx, 0x030ac3U, (19440U << 6) | 4U);
+		if (zx201_reg_read(ctx, 0x030ac7U, &v) == 0)
+			(void)zx201_reg_write(ctx, 0x030ac7U, (v & ~0xffU) | 0x77U);
+		if (zx201_reg_read(ctx, 0x030acbU, &v) == 0)
+			(void)zx201_reg_write(ctx, 0x030acbU, (v & ~0xfU) | 1U);
+		if (zx201_reg_read(ctx, 0x030accU, &v) == 0)
+			(void)zx201_reg_write(ctx, 0x030accU,
+					      (v & ~(7U << 6)) | (3U << 6));
+		(void)zx201_reg_write(ctx, 0x030adcU, 0x51014200U); /* plo_byte1_g2 */
+		(void)zx201_reg_write(ctx, 0x030ad4U, 0x31013100U); /* plo_byte1_g */
+		(void)zx201_reg_write(ctx, 0x030a8cU, 0U); /* sym_gpon_cfg */
+		if (zx201_reg_read(ctx, 0x030ac9U, &v) == 0)
+			(void)zx201_reg_write(ctx, 0x030ac9U,
+					      (v & ~((1U << 20) | 0x000fffffU)) |
+					      0x000970bU);
+		if (zx201_reg_read(ctx, 0x030ad3U, &v) == 0)
+			(void)zx201_reg_write(ctx, 0x030ad3U, v | 1U);
+	}
+
 	/* Enable broadcast discovery Alloc-ID 0x00fe in GURX T-CONT table */
 	(void)zx201_set_tcont_entry(ctx, 0x00feU, 0xfeU, true);
 
@@ -478,13 +847,18 @@ int zx201_olt_hw_init(struct fttr_ctx *ctx)
 	if (zx201_write_checked(ctx, ZX201_REG_MOPC_EN, 1U, id, "mopc_en") < 0)
 		goto fail_wedge;
 
-	/* This daemon writes the bandwidth map itself, so stop the hardware DBA
-	 * clock (factory SetDbaMode(3): DbaClockDisable). While it runs, the chip
-	 * keeps replacing the steady map with its own empty one.
+	/* zwrt-olt (validated against real GPON slave ONUs on G100S-17N3) keeps
+	 * the hardware DBA *clock enabled*: the one-shot SN/ranging window is
+	 * serviced by the DBA block itself (dba_cpu_ctrl.sn_start), so with the
+	 * DBA clock stopped no quiet window ever reaches the fibre and a slave
+	 * ONU never gets a grant to answer (observed: ugtc_burst_cnt stays 0).
+	 * Mirror zwrt-olt Sub_DbaManagerEnable: tmren 0 -> 1 then cbac = 1.
 	 */
 	if (zx201_dba_init_maps(ctx, id) < 0 ||
-	    zx201_write_checked(ctx, ZX201_REG_DBA_PLOAM_CTRL, 0x00000011U, id, "dba_ploam_ctrl") < 0 ||
-	    zx201_write_checked(ctx, ZX201_REG_DBA_TMCTRL, 0x00020000U, id, "dba_tmctrl_off") < 0)
+	    zx201_write_checked(ctx, ZX201_REG_DBA_PLOAM_CTRL, 0x00000003U, id, "dba_ploam_ctrl") < 0 ||
+	    zx201_write_checked(ctx, ZX201_REG_DBA_TMCTRL, 0x00000000U, id, "dba_tmctrl_rst") < 0 ||
+	    zx201_write_checked(ctx, ZX201_REG_DBA_TMCTRL, 0x00000001U, id, "dba_tmctrl_en") < 0 ||
+	    zx201_write_checked(ctx, ZX201_REG_DBA_CBAC, 0x00000001U, id, "dba_cbac_cbae") < 0)
 		goto fail_wedge;
 
 	/* Broadcast ITU-T G.984.3 Upstream_Overhead (0x01) + Extended_Burst_Length (0x14):
@@ -496,7 +870,9 @@ int zx201_olt_hw_init(struct fttr_ctx *ctx)
 	static const uint8_t overhead[10] = {
 		0x20, 0x00, 0x00, 0xaa, 0xab, 0x59, 0x83, 0x00, 0x00, 0x00
 	};
-	const uint8_t ext_burst[10] = { FTTR_T3_PRERANGED, FTTR_T3_RANGED };
+	const uint8_t ext_burst[10] = {
+		zx201_t3_default(ctx, false), zx201_t3_default(ctx, true)
+	};
 
 	if (zx201_send_ploamd_checked(ctx, 0xffU, 0x01U, overhead, id) < 0 ||
 	    zx201_send_ploamd_checked(ctx, 0xffU, 0x14U, ext_burst, id) < 0)
@@ -753,7 +1129,7 @@ static int zx201_ind_write1(struct fttr_ctx *ctx, uint32_t cmd_reg,
 			    uint32_t sta_reg, uint32_t data0_reg,
 			    uint32_t mem_id, uint32_t addr, uint32_t val)
 {
-	uint32_t cmd = ((mem_id & 0x0fU) << 20) | (addr & 0xfffffU);
+	uint32_t cmd = ((mem_id & 0x1ffU) << 20) | (addr & 0xfffffU);
 	uint32_t sta = 0;
 
 	if (zx201_reg_write(ctx, cmd_reg, cmd) < 0 ||
@@ -772,7 +1148,7 @@ static int zx201_ind_write2(struct fttr_ctx *ctx, uint32_t cmd_reg,
 			    uint32_t data1_reg, uint32_t mem_id,
 			    uint32_t addr, uint32_t hi, uint32_t lo)
 {
-	uint32_t cmd = ((mem_id & 0x0fU) << 20) | (addr & 0xfffffU);
+	uint32_t cmd = ((mem_id & 0x1ffU) << 20) | (addr & 0xfffffU);
 	uint32_t sta = 0;
 
 	if (zx201_reg_write(ctx, cmd_reg, cmd) < 0 ||
@@ -798,12 +1174,16 @@ static int zx201_set_tcont_entry(struct fttr_ctx *ctx, uint16_t alloc_id,
 				0x03U, alloc_id, val);
 }
 
-/* PUB/URSM rsm_des_0 (mem_id=0x01 via 0x040005): 2=OMCI(0x0701), 1=ETH(0x0702), 0=drop */
+/* PUB/URSM rsm_des_0 (mem_id=0x01) / rsm_des_1 (mem_id=0x11) via 0x041005:
+ * 2=OMCI(0x0701), 1=ETH(0x0702), 0=drop. GEM 0..2047 -> bank 0, 2048..4095 -> bank 1.
+ */
 static int zx201_set_gem_dest(struct fttr_ctx *ctx, uint16_t gem_port, uint8_t dest)
 {
+	uint32_t mem_id = (gem_port >= 2048U) ? 0x11U : 0x01U;
+
 	return zx201_ind_write1(ctx, ZX201_REG_URSM_IND_CMD,
 				ZX201_REG_URSM_IND_STA, ZX201_REG_URSM_IND_DATA0,
-				0x01U, gem_port & 0x07ffU, dest & 0x7U);
+				mem_id, gem_port & 0x07ffU, dest & 0x7U);
 }
 
 /* 64-bit TDMDBA GPON BWmap entry (g_ponmac_gpon_tdmdba_indir_mapa_gpon_reg) */
@@ -984,6 +1364,54 @@ static void zx201_dba_rebuild_steady_map(struct fttr_ctx *ctx)
 	(void)zx201_dba_commit_bwmap(ctx, map, idx, 0);
 }
 
+/*
+ * One-shot SN/ranging window commit (ported from the zwrt-olt stack that was
+ * validated against real GPON slave ONUs): the quiet window has to be written
+ * into the dedicated SN memory bank (mem_id=3) and fired through
+ * dba_cpu_ctrl.sn_start, not through the traffic ping-pong BWmap banks.
+ */
+static int zx201_dba_commit_sn_window(struct fttr_ctx *ctx,
+				      const struct zx201_bwm_entry *entries,
+				      int count)
+{
+	uint32_t ctrl = 0, cyc = 0, trigger;
+
+	if (count <= 0)
+		return -EINVAL;
+
+	for (int i = 0; i < 12; i++) {
+		if (zx201_reg_read(ctx, ZX201_REG_DBA_CPU_CTRL, &ctrl) == 0 &&
+		    !(ctrl & (1U << 4)))
+			break;
+		usleep(10000);
+	}
+	if (ctrl & (1U << 4))
+		return -ETIMEDOUT;
+
+	for (int i = 0; i < count; i++) {
+		if (zx201_ind_write2(ctx, ZX201_REG_DBA_BWMCMD,
+				     ZX201_REG_DBA_BWMST,
+				     ZX201_REG_DBA_BWMDAT0,
+				     ZX201_REG_DBA_BWMDAT1,
+				     3U, (uint32_t)i, entries[i].hi,
+				     entries[i].lo) < 0)
+			return -EIO;
+	}
+
+	if (zx201_reg_read(ctx, ZX201_REG_DBA_CYCMAPA_G, &cyc) == 0)
+		(void)zx201_reg_write(ctx, ZX201_REG_DBA_CYCMAPA_G,
+				      cyc & ~0x0fff0000U);
+	if (zx201_reg_read(ctx, ZX201_REG_DBA_CYCMAPB_G, &cyc) == 0)
+		(void)zx201_reg_write(ctx, ZX201_REG_DBA_CYCMAPB_G,
+				      cyc & ~0x0fff0000U);
+
+	trigger = (1U << 11) | ((uint32_t)(count - 1) << 5) | (1U << 4);
+	(void)zx201_reg_write(ctx, ZX201_REG_DBA_CPU_CTRL,
+			      (ctrl & ~0x1ffffff0U) | trigger);
+	ctx->dba_active = true;
+	return 0;
+}
+
 /* alt: listen with the second reset lead; ONUs in O5 may lose a few frames */
 static void zx201_dba_open_quiet_window(struct fttr_ctx *ctx, uint16_t alloc_id,
 					bool is_sn, bool alt)
@@ -994,7 +1422,7 @@ static void zx201_dba_open_quiet_window(struct fttr_ctx *ctx, uint16_t alloc_id,
 	 * Entry 2 (Frame 1b):  SN_Request / Ranging_Request (14201..14213)
 	 * Entry 3 (Frame 1c):  0x470ff000 (LAST|RANG_WIN|END_OF_FRM|END_OF_MAP, 14214..19400)
 	 */
-	struct zx201_bwm_entry qwin[4];
+	struct zx201_bwm_entry qwin[8];
 	uint32_t f_grant = ZX201_BWM_FIRST_OF_BURST | ZX201_BWM_LAST_OF_BURST |
 			   ZX201_BWM_PLOAM_EN |
 			   (is_sn ? ZX201_BWM_SN_ACCESS : ZX201_BWM_RANG_ACCESS);
@@ -1005,13 +1433,36 @@ static void zx201_dba_open_quiet_window(struct fttr_ctx *ctx, uint16_t alloc_id,
 	qwin[1] = zx201_make_bwm(0x00ffU, 0, 14200, ZX201_BWM_RANG_WIN);
 	qwin[2] = zx201_make_bwm(alloc_id, 14201, 14213, f_grant);
 	qwin[3] = zx201_make_bwm(0x00ffU, 14214, 19400,
+				 ZX201_BWM_RANG_WIN | ZX201_BWM_END_OF_FRM);
+	/* The slave ONU answers the SN access grant about one to two frames
+	 * later than the grant position (measured from the GURX PLOAMu info
+	 * words: expected_frame=15/4, actual_frame=0/1/5). Keep the ranging
+	 * window open for two extra frames so the reply is still captured in a
+	 * RANG_WIN slot instead of falling into the steady traffic map, where
+	 * the burst window is closed and every PLOAMu decodes as garbage.
+	 */
+	qwin[4] = zx201_make_bwm(0x00ffU, 30, 19439,
+				 ZX201_BWM_RANG_WIN | ZX201_BWM_END_OF_FRM);
+	qwin[5] = zx201_make_bwm(0x00ffU, 30, 19439,
+				 ZX201_BWM_RANG_WIN | ZX201_BWM_END_OF_FRM);
+	qwin[6] = zx201_make_bwm(0x00ffU, 30, 19439,
+				 ZX201_BWM_RANG_WIN | ZX201_BWM_END_OF_FRM);
+	qwin[7] = zx201_make_bwm(0x00ffU, 30, 19439,
 				 ZX201_BWM_LAST_OF_BURST | ZX201_BWM_RANG_WIN |
 				 ZX201_BWM_END_OF_FRM | ZX201_BWM_END_OF_MAP);
 	/* The chip falls back to the steady map by itself after these cycles */
 	if (alt)
 		zx201_urx_set_lead(ctx, ZX201_LEAD_ALT);
-	(void)zx201_dba_commit_bwmap(ctx, qwin, 4, FTTR_QWIN_CYCLES);
-	usleep(FTTR_QWIN_CYCLES * 250U + 500U);
+	if (zx201_dba_commit_sn_window(ctx, qwin, 8) < 0)
+		fprintf(stderr, "zte-fttrd: SN window trigger failed\n");
+	usleep(2000);
+	for (int w = 0; w < 12; w++) {
+		uint32_t ctrl_now = 0;
+		if (zx201_reg_read(ctx, ZX201_REG_DBA_CPU_CTRL, &ctrl_now) == 0 &&
+		    !(ctrl_now & (1U << 4)))
+			break;
+		usleep(10000);
+	}
 	if (alt)
 		zx201_urx_set_lead(ctx, ZX201_LEAD_STEADY);
 	/* Allow ONU random delay (0..48us) + round-trip + PLOAMu FIFO latch */
@@ -1048,7 +1499,7 @@ static void zx201_send_ranging_time(struct fttr_ctx *ctx, const struct fttr_onu 
 
 static void zx201_send_burst_length(struct fttr_ctx *ctx, uint8_t onu_id, uint8_t t3)
 {
-	const uint8_t pl[10] = { FTTR_T3_PRERANGED, t3 };
+	const uint8_t pl[10] = { zx201_t3_default(ctx, false), t3 };
 
 	zx201_send_ploamd_repeat(ctx, onu_id, 0x14U, pl, 3);
 }
@@ -1359,8 +1810,15 @@ static int zx201_pop_ploamu(struct fttr_ctx *ctx, uint8_t *onu_id,
 	(void)zx201_reg_write(ctx, ZX201_REG_UPPPFDTS, 1U);
 
 	/* Skip if hardware CRC error bit (upppfdt3 BIT9) is set */
-	if (i3 & (1U << 9))
+	if (i3 & (1U << 9)) {
+		static int dbg_crcerr;
+
+		if (dbg_crcerr++ < 24)
+			fprintf(stderr,
+				"zte-fttrd: dbg crcerr d0=%08x d1=%08x d2=%08x i3=%08x i4=%08x\n",
+				d0, d1, d2, i3, i4);
 		return -1;
+	}
 
 	*onu_id = (uint8_t)((d0 >> 24) & 0xffU);
 	*msg_id = (uint8_t)((d0 >> 16) & 0xffU);
@@ -1398,6 +1856,10 @@ static bool zx201_drain_ploamu(struct fttr_ctx *ctx, bool *mask_changed,
 			continue;
 		}
 		got_any = true;
+		fprintf(stderr,
+			"zte-fttrd: PLM_OK onu=%u msg=0x%02x data=%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x info3=%08x info4=%08x\n",
+			onu_id, msg_id, data[0], data[1], data[2], data[3], data[4],
+			data[5], data[6], data[7], data[8], data[9], info3, info4);
 
 		bool is_sn = (info3 & (1U << 10)) != 0;
 		bool is_rg = (info3 & (1U << 8)) != 0;
@@ -1456,7 +1918,7 @@ static bool zx201_drain_ploamu(struct fttr_ctx *ctx, bool *mask_changed,
 
 			/* 1. Extended_Burst_Length (0x14) and Ranging_Time (0x04) */
 			o->eqd_adj = ctx->urx_2x ? FTTR_EQD_ADJ_2X : 0U;
-			o->t3_ranged = FTTR_T3_RANGED;
+			o->t3_ranged = zx201_t3_default(ctx, true);
 			zx201_send_burst_length(ctx, o->onu_id, o->t3_ranged);
 			zx201_send_ranging_time(ctx, o);
 
@@ -1548,7 +2010,7 @@ static uint8_t zx201_discovery_t3(const struct fttr_ctx *ctx, bool *mixed)
 			*mixed = true;
 		t3 = o->t3_ranged;
 	}
-	return t3 ? t3 : FTTR_T3_RANGED;
+	return t3 ? t3 : zx201_t3_default(ctx, true);
 }
 
 bool zx201_olt_poll_ploam_and_ranging(struct fttr_ctx *ctx)
@@ -1609,10 +2071,18 @@ bool zx201_olt_poll_ploam_and_ranging(struct fttr_ctx *ctx)
 	bool mixed_t3;
 	uint8_t t3 = zx201_discovery_t3(ctx, &mixed_t3);
 
+	/* Keep the steady BWmap fresh. On this companion (native 1.244G
+	 * upstream) a slave's bursts are only received right after a BWmap
+	 * commit: without the refresh a slave in O5 got a transmit chance at
+	 * most once per 6 s discovery round and every OMCI request timed out.
+	 */
+	if (!has_ranging && zx201_online_count(ctx))
+		zx201_dba_rebuild_steady_map(ctx);
+
 	if (!has_ranging &&
 	    (ctx->poll_tick % (mixed_t3 ? 15U : 3U) == 1U || !ctx->dba_active)) {
 		static const uint8_t overhead[10] = {
-			0x20, 0x00, 0x00, 0xaa, 0xab, 0x59, 0x83, 0x00, 0x00, 0x00
+		0x20, 0x00, 0x00, 0xaa, 0xab, 0x59, 0x83, 0x00, 0x00, 0x00
 		};
 		zx201_send_ploamd_repeat(ctx, 0xffU, 0x01U, overhead, 3);
 		zx201_send_burst_length(ctx, 0xffU, t3);
@@ -1637,6 +2107,19 @@ bool zx201_olt_poll_ploam_and_ranging(struct fttr_ctx *ctx)
 				has_ranging |= ctx->onus[i].present &&
 					       ctx->onus[i].state == ONU_STATE_O4_RANGING;
 		}
+	}
+
+	/* dbg: periodic discovery/poll snapshot (temporary diagnostics) */
+	if (ctx->poll_tick % 5U == 0U) {
+		uint32_t dbg_err = 0, dbg_ok = 0, dbg_burst = 0;
+
+		(void)zx201_reg_read(ctx, ZX201_REG_PLOAMU_ERR, &dbg_err);
+		(void)zx201_reg_read(ctx, ZX201_REG_PLOAMU_OK, &dbg_ok);
+		(void)zx201_reg_read(ctx, ZX201_REG_UGTC_BURST_CNT, &dbg_burst);
+		fprintf(stderr,
+			"zte-fttrd: dbg tick=%u dba=%d garbled=%u plm_err=%u plm_ok=%u burst=0x%08x onus=%d\n",
+			ctx->poll_tick, (int)ctx->dba_active, garbled, dbg_err, dbg_ok,
+			dbg_burst, zx201_online_count(ctx));
 	}
 
 	/* 5. Monitor verified upstream PLOAM CRC-OK counter (0x030234) */
@@ -1747,4 +2230,330 @@ void zx201_led_update(struct fttr_ctx *ctx)
 	if (write(fd, val, 1) == 1)
 		last_val = want;
 	close(fd);
+}
+
+/*
+ * Diagnostic sweep (temporary bring-up tool): try every BCDR lead
+ * (PONRST[23:16]) and every pre-ranged T3 preamble length, opening one SN
+ * quiet window per candidate and watching the hardware PLOAMu CRC counters.
+ * Run as `zte-fttrd --tune` with the daemon stopped.
+ */
+static void zx201_tune_ext_burst(struct fttr_ctx *ctx, uint8_t pre, uint8_t rng)
+{
+	uint8_t pl[10] = { pre, rng, 0, 0, 0, 0, 0, 0, 0, 0 };
+
+	zx201_send_ploamd_repeat(ctx, 0xffU, 0x14U, pl, 3);
+}
+
+/*
+ * Upstream_Overhead PLOAMd payload used by the diagnostic window modes.
+ * Defaults to the stock value; --probe spec lines can override it with a
+ * token "oh=<20 hex chars>" to sweep guard bits / preamble lengths / EqD.
+ */
+static uint8_t zx201_oh_payload[10] = {
+	0x20, 0x00, 0x00, 0xaa, 0xab, 0x59, 0x83, 0x00, 0x00, 0x00
+};
+/* Extended_Burst_Length (0x14) T3 preamble lengths, overridable by t3=pre,rng */
+static uint8_t zx201_ext_pre = FTTR_T3_PRERANGED;
+static uint8_t zx201_ext_rng = FTTR_T3_RANGED;
+
+static void zx201_tune_try(struct fttr_ctx *ctx, int *burst, int *ok, int *err)
+{
+	const uint8_t *overhead = zx201_oh_payload;
+	uint32_t e0 = 0, e1 = 0, o0 = 0, o1 = 0, b0 = 0, b1 = 0;
+	bool mc = false;
+	unsigned int garbled = 0;
+
+	zx201_send_ploamd_repeat(ctx, 0xffU, 0x01U, overhead, 3);
+	(void)zx201_reg_read(ctx, ZX201_REG_PLOAMU_ERR, &e0);
+	(void)zx201_reg_read(ctx, ZX201_REG_PLOAMU_OK, &o0);
+	(void)zx201_reg_read(ctx, ZX201_REG_UGTC_BURST_CNT, &b0);
+	zx201_dba_open_quiet_window(ctx, 0x00feU, true, false);
+	(void)zx201_drain_ploamu(ctx, &mc, &garbled);
+	usleep(20000);
+	(void)zx201_drain_ploamu(ctx, &mc, &garbled);
+	(void)zx201_reg_read(ctx, ZX201_REG_PLOAMU_ERR, &e1);
+	(void)zx201_reg_read(ctx, ZX201_REG_PLOAMU_OK, &o1);
+	(void)zx201_reg_read(ctx, ZX201_REG_UGTC_BURST_CNT, &b1);
+	if (burst)
+		*burst += (int)((b1 >> 16) - (b0 >> 16));
+	if (ok)
+		*ok += (int)(o1 - o0);
+	if (err)
+		*err += (int)(e1 - e0);
+}
+
+int zx201_olt_tune(struct fttr_ctx *ctx)
+{
+	static const uint32_t leads[] = { 0x18U, 0x30U, 0x40U, 0x80U };
+	uint32_t sel0 = 0, rxcfg0 = 0;
+
+	(void)zx201_reg_read(ctx, ZX201_REG_GREG_XGPON_SEL, &sel0);
+	(void)zx201_reg_read(ctx, ZX201_REG_URX_RXCFG, &rxcfg0);
+	printf("tune3 sel0=0x%08x rxcfg0=0x%08x urx_2x=%d\n",
+	       sel0, rxcfg0, (int)ctx->urx_2x);
+	fflush(stdout);
+	(void)zx201_reg_write(ctx, 0x03022fU, 0U);
+
+	/* Sweep greg_xgpon_sel bit8 (bit_order_en) and [6:2] (bcdr pol/set_pol)
+	 * crossed with a few BCDR leads; 2 quiet windows per point. */
+	for (int r9 = 0; r9 < 2; r9++) {
+		for (int bo = 0; bo < 2; bo++) {
+			for (uint32_t pol = 0; pol < 32U; pol++) {
+				uint32_t sel = (sel0 & ~((1U << 9) | (1U << 8) | (0x1fU << 2))) |
+					       (1U << 9) * (uint32_t)r9 |
+					       (bo ? (1U << 8) : 0U) | (pol << 2);
+
+			(void)zx201_reg_write(ctx, ZX201_REG_GREG_XGPON_SEL, sel);
+			for (size_t li = 0; li < sizeof(leads) / sizeof(leads[0]); li++) {
+				int burst = 0, ok = 0, err = 0;
+
+				if (ctx->urx_2x)
+					(void)zx201_reg_write(ctx, ZX201_REG_URX_PONRST,
+							      ZX201_PONRST_2X(leads[li]));
+				zx201_tune_ext_burst(ctx, FTTR_T3_PRERANGED,
+						     FTTR_T3_RANGED);
+				for (int rep = 0; rep < 2; rep++)
+					zx201_tune_try(ctx, &burst, &ok, &err);
+				if (burst || ok || err)
+					printf("tune r9=%d bo=%d pol=0x%02x lead=0x%02x burst=%d ok=%d err=%d\n",
+					       r9, bo, (unsigned)pol, (unsigned)leads[li],
+					       burst, ok, err);
+				fflush(stdout);
+			}
+		}
+	}
+	}
+	(void)zx201_reg_write(ctx, ZX201_REG_GREG_XGPON_SEL, sel0);
+	(void)zx201_reg_write(ctx, ZX201_REG_URX_RXCFG, rxcfg0);
+	(void)zx201_reg_write(ctx, ZX201_REG_URX_PONRST,
+			      ZX201_PONRST_2X(ZX201_LEAD_STEADY));
+	printf("tune done\n");
+	fflush(stdout);
+	return 0;
+}
+
+/*
+ * Fast config probe: for every line of <spec> apply "addr=val ..." writes,
+ * then run <reps> immediate SN quiet windows and report burst/ok/err deltas.
+ * Stops needing 30 s per config point (the daemon's quiet-window backoff
+ * only fires one window every 10 s when no slave ONU is online).
+ */
+/* Compact payload dump used by the "pay" probe token (hill-climb scoring). */
+static void zx201_fifo_pay_dump(struct fttr_ctx *ctx, const char *tag)
+{
+	for (int n = 0; n < 8; n++) {
+		uint32_t st = 0, v[4] = { 0, 0, 0, 0 };
+
+		if (zx201_reg_read(ctx, 0x03022cU, &st) < 0 || !(st & 1U))
+			return;
+		for (int i = 0; i < 4; i++)
+			(void)zx201_reg_read(ctx, 0x030226U + (uint32_t)i, &v[i]);
+		(void)zx201_reg_write(ctx, 0x03022cU, 1U);
+		printf("pay %-20s %08x %08x %08x %08x\n", tag, v[0], v[1], v[2], v[3]);
+	}
+	fflush(stdout);
+}
+
+int zx201_olt_probe(struct fttr_ctx *ctx, int reps, const char *spec)
+{
+	FILE *f = fopen(spec, "r");
+	char line[512];
+
+	if (!f) {
+		fprintf(stderr, "zte-fttrd: open %s failed: %s\n", spec, strerror(errno));
+		return -1;
+	}
+	if (reps < 1)
+		reps = 1;
+	while (fgets(line, sizeof(line), f)) {
+		char name[64] = "";
+		uint32_t addr[8], val[8];
+		int na = 0;
+		char *tok;
+		bool want_pay = false;
+
+		if (line[0] == '#' || line[0] == '\n')
+			continue;
+		(void)sscanf(line, "%63s", name);
+		for (tok = strtok(line, " \t\r\n"); tok;
+		     tok = strtok(NULL, " \t\r\n")) {
+			char *eq;
+
+			if (strncmp(tok, "oh=", 3) == 0) {
+				const char *h = tok + 3;
+				int good = (strlen(h) == 20);
+
+				for (int k = 0; good && k < 10; k++) {
+					char b[3] = { h[2 * k], h[2 * k + 1], 0 };
+					char *endp = NULL;
+					unsigned long bv = strtoul(b, &endp, 16);
+
+					if (!endp || *endp)
+						good = 0;
+					else
+						zx201_oh_payload[k] = (uint8_t)bv;
+				}
+				printf("oh %-18s %s\n", h, good ? "set" : "BAD");
+				fflush(stdout);
+				continue;
+			}
+			if (strncmp(tok, "t3=", 3) == 0) {
+				unsigned long p = 0, r2 = 0;
+				const char *h = tok + 3;
+				const char *cm = strchr(h, ',');
+
+				if (cm) {
+					p = strtoul(h, NULL, 16);
+					r2 = strtoul(cm + 1, NULL, 16);
+					zx201_ext_pre = (uint8_t)p;
+					zx201_ext_rng = (uint8_t)r2;
+				}
+				printf("t3 %s -> pre=%02x rng=%02x\n", h,
+				       zx201_ext_pre, zx201_ext_rng);
+				fflush(stdout);
+				continue;
+			}
+			if (strcmp(tok, "pay") == 0) {
+				want_pay = true;
+				continue;
+			}
+			eq = strchr(tok, '=');
+			if (eq && na < 8) {
+				*eq = '\0';
+				addr[na] = (uint32_t)strtoul(tok, NULL, 0);
+				val[na] = (uint32_t)strtoul(eq + 1, NULL, 0);
+				na++;
+			}
+		}
+		for (int i = 0; i < na; i++) {
+			(void)zx201_reg_write(ctx, addr[i], val[i]);
+			(void)zx201_reg_write(ctx, addr[i], val[i]);
+		}
+		zx201_tune_ext_burst(ctx, zx201_ext_pre, zx201_ext_rng);
+		if (want_pay) {
+			/* bad-CRC entries must reach the FIFO so we can score them */
+			(void)zx201_reg_write(ctx, 0x03022fU, 0U);
+			for (int r = 0; r < reps; r++) {
+				zx201_send_ploamd_repeat(ctx, 0xffU, 0x01U,
+							 zx201_oh_payload, 3);
+				zx201_dba_open_quiet_window(ctx, 0x00feU, true, false);
+				usleep(20000);
+				zx201_fifo_pay_dump(ctx, name);
+			}
+			printf("probe %-18s reps=%d pay=1\n", name, reps);
+			fflush(stdout);
+			continue;
+		}
+		int burst = 0, ok = 0, err = 0;
+
+		for (int r = 0; r < reps; r++)
+			zx201_tune_try(ctx, &burst, &ok, &err);
+		printf("probe %-18s reps=%d burst=%d ok=%d err=%d\n", name, reps,
+		       burst, ok, err);
+		fflush(stdout);
+	}
+	fclose(f);
+	return 0;
+}
+
+/* Dump raw PLOAMu FIFO words (no CRC filter) for <reps> quiet windows. */
+static void zx201_fifo_raw_dump(struct fttr_ctx *ctx, const char *tag, int rep)
+{
+	for (int n = 0; n < 8; n++) {
+		uint32_t st = 0, v[5] = { 0, 0, 0, 0, 0 };
+
+		if (zx201_reg_read(ctx, 0x03022cU, &st) < 0 || !(st & 1U))
+			return;
+		for (int i = 0; i < 5; i++)
+			(void)zx201_reg_read(ctx, 0x030226U + (uint32_t)i, &v[i]);
+		(void)zx201_reg_write(ctx, 0x03022cU, 1U);
+		printf("raw %-16s r%d d0=%08x d1=%08x d2=%08x i3=%08x i4=%08x\n",
+		       tag, rep, v[0], v[1], v[2], v[3], v[4]);
+		fflush(stdout);
+	}
+}
+
+int zx201_olt_rawdump(struct fttr_ctx *ctx, int reps, const char *spec)
+{
+	static const uint8_t overhead[10] = {
+		0x20, 0x00, 0x00, 0xaa, 0xab, 0x59, 0x83, 0x00, 0x00, 0x00
+	};
+	FILE *f = fopen(spec, "r");
+	char line[512];
+
+	if (!f) {
+		fprintf(stderr, "zte-fttrd: open %s failed: %s\n", spec, strerror(errno));
+		return -1;
+	}
+	while (fgets(line, sizeof(line), f)) {
+		char name[64] = "";
+		uint32_t addr[8], val[8];
+		int na = 0;
+		char *tok;
+
+		if (line[0] == '#' || line[0] == '\n')
+			continue;
+		(void)sscanf(line, "%63s", name);
+		for (tok = strtok(line, " \t\r\n"); tok;
+		     tok = strtok(NULL, " \t\r\n")) {
+			char *eq = strchr(tok, '=');
+
+			if (eq && na < 8) {
+				*eq = '\0';
+				addr[na] = (uint32_t)strtoul(tok, NULL, 0);
+				val[na] = (uint32_t)strtoul(eq + 1, NULL, 0);
+				na++;
+			}
+		}
+		for (int i = 0; i < na; i++) {
+			(void)zx201_reg_write(ctx, addr[i], val[i]);
+			(void)zx201_reg_write(ctx, addr[i], val[i]);
+		}
+		(void)zx201_reg_write(ctx, 0x03022fU, 0U); /* let bad CRC into FIFO */
+		zx201_tune_ext_burst(ctx, zx201_ext_pre, zx201_ext_rng);
+		for (int r = 0; r < reps; r++) {
+			zx201_send_ploamd_repeat(ctx, 0xffU, 0x01U, overhead, 3);
+			zx201_dba_open_quiet_window(ctx, 0x00feU, true, false);
+			usleep(20000);
+			zx201_fifo_raw_dump(ctx, name, r);
+		}
+	}
+	fclose(f);
+	return 0;
+}
+
+/*
+ * Quiet-window-only injection: assumes the URX/SerDes are already configured
+ * (e.g. by the OEM xpondrvARM32 stack under zte-miniolt) and only fires SN
+ * quiet windows + reports the hardware PLOAMu counters.
+ */
+int zx201_olt_qw(struct fttr_ctx *ctx, int reps, int gap_ms)
+{
+	static const uint8_t overhead[10] = {
+		0x20, 0x00, 0x00, 0xaa, 0xab, 0x59, 0x83, 0x00, 0x00, 0x00
+	};
+
+	if (reps < 1)
+		reps = 1;
+	for (int i = 0; i < reps; i++) {
+		uint32_t e0 = 0, k0 = 0, b0 = 0, e1 = 0, k1 = 0, b1 = 0;
+
+		zx201_send_ploamd_repeat(ctx, 0xffU, 0x01U, overhead, 3);
+		zx201_tune_ext_burst(ctx, zx201_ext_pre, zx201_ext_rng);
+		(void)zx201_reg_read(ctx, ZX201_REG_PLOAMU_ERR, &e0);
+		(void)zx201_reg_read(ctx, ZX201_REG_PLOAMU_OK, &k0);
+		(void)zx201_reg_read(ctx, ZX201_REG_UGTC_BURST_CNT, &b0);
+		zx201_dba_open_quiet_window(ctx, 0x00feU, true, false);
+		(void)zx201_reg_read(ctx, ZX201_REG_PLOAMU_ERR, &e1);
+		(void)zx201_reg_read(ctx, ZX201_REG_PLOAMU_OK, &k1);
+		(void)zx201_reg_read(ctx, ZX201_REG_UGTC_BURST_CNT, &b1);
+		printf("qw %d burst=%d err=%d ok=%d\n", i,
+		       (int)((b1 >> 16) - (b0 >> 16)),
+		       (int)(e1 - e0), (int)(k1 - k0));
+		fflush(stdout);
+		if (gap_ms > 0)
+			usleep((useconds_t)gap_ms * 1000U);
+	}
+	return 0;
 }

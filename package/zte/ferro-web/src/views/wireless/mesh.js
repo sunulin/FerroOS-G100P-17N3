@@ -44,6 +44,43 @@ function getNodeClientCount(n) {
   return null;
 }
 
+function isFttrNode(n) {
+  return Boolean(n?.is_fttr_onu) || String(n?.node_id || '').startsWith('fttr-');
+}
+
+function openMeshConfirmModal(ctx, title, summary, detail, okLabel, danger, onOk) {
+  const okBtn = h('button', { type: 'button', class: `btn ${danger ? 'btn-danger' : 'btn-primary'}` }, okLabel);
+  okBtn.addEventListener('click', async () => {
+    okBtn.disabled = true;
+    okBtn.textContent = '执行中…';
+    try {
+      await onOk();
+      ctx.store.closeModal();
+    } catch (err) {
+      ctx.store.toast(`操作失败：${err?.message || err}`, 'danger');
+      okBtn.disabled = false;
+      okBtn.textContent = okLabel;
+    }
+  });
+  ctx.store.openModal(
+    title,
+    h('div', { class: 'stack', style: { gap: '12px' } }, renderAlert(danger ? 'danger' : 'info', summary, detail)),
+    h(
+      'div',
+      { class: 'row' },
+      h('button', { type: 'button', class: 'btn', onClick: () => ctx.store.closeModal() }, '取消'),
+      okBtn
+    )
+  );
+}
+
+async function postMeshNodeAction(ctx, payload, okToast, onDone) {
+  const res = await ctx.api.post('/api/wireless/mesh', { action: 'node_action', ...payload });
+  ctx.store.toast(okToast, 'ok');
+  if (onDone) await onDone();
+  return res;
+}
+
 function formatBackhaulBadge(r) {
   const raw = String(r?.backhaul_type || r?.backhaul || '').trim();
   const lc = raw.toLowerCase();
@@ -391,20 +428,27 @@ export async function renderMeshTab(ctx) {
               key: 'name',
               label: '节点 / 型号',
               render: (r) => {
-                const title = r.alias || r.name || r.hostname || r.node_id || 'Mesh 节点';
+                const fttr = isFttrNode(r);
+                const title = fttr
+                  ? r.alias || r.fttr_sn || r.node_id || 'FTTR 从光猫'
+                  : r.alias || r.name || r.hostname || r.node_id || 'Mesh 节点';
                 const model = r.model || r.oem_name || '';
                 const isCtrl = isControllerNode(r);
+                const subParts = [model, fttr ? r.fttr_state || '' : ''].filter(Boolean);
                 return h(
                   'div',
                   null,
                   h(
                     'div',
-                    { class: 'row', style: { gap: '6px' } },
+                    { class: 'row', style: { gap: '6px', flexWrap: 'wrap' } },
                     h('strong', null, title),
-                    renderBadge(isCtrl ? 'info' : 'muted', isCtrl ? '主节点' : '子节点')
+                    fttr
+                      ? renderBadge('ok', 'FTTR 从光猫')
+                      : renderBadge(isCtrl ? 'info' : 'muted', isCtrl ? '主节点' : '子节点'),
+                    fttr && r.blocked ? renderBadge('danger', '已隔离') : null
                   ),
-                  model
-                    ? h('div', { style: { fontSize: '12px', color: 'var(--muted)', marginTop: '2px' } }, model)
+                  subParts.length
+                    ? h('div', { style: { fontSize: '12px', color: 'var(--muted)', marginTop: '2px' } }, subParts.join(' · '))
                     : null
                 );
               },
@@ -443,8 +487,189 @@ export async function renderMeshTab(ctx) {
               render: (r) => {
                 const online = isNodeOnline(r);
                 const label = typeof r.online === 'boolean' ? (online ? '在线' : '离线') : r.status || (online ? '在线' : '离线');
-                return renderBadge(online ? 'ok' : 'muted', label);
+                return h(
+                  'div',
+                  { class: 'row', style: { gap: '6px', flexWrap: 'wrap' } },
+                  renderBadge(online ? 'ok' : 'muted', label),
+                  isFttrNode(r) && r.fttr_state
+                    ? h('span', { class: 'mono', style: { fontSize: '12px', color: 'var(--muted)' } }, String(r.fttr_state))
+                    : null
+                );
               },
+            },
+            {
+              key: 'actions',
+              label: '操作',
+              render: (r) => {
+                const target = String(r.node_id || '');
+                const fttr = isFttrNode(r);
+                const caps = r.capabilities || {};
+                const label = r.alias || r.fttr_sn || r.name || target || '节点';
+                const runAction = (payload, okText, title, summary, detail, okLabel, danger) =>
+                  openMeshConfirmModal(ctx, title, summary, detail, okLabel, danger, async () => {
+                    await postMeshNodeAction(ctx, { target, ...payload }, okText, loadAndRender);
+                  });
+                const btns = [];
+                if (fttr) {
+                  const onuId = Number.isFinite(Number(r.fttr_onu_id)) ? Number(r.fttr_onu_id) : -1;
+                  const base = { onu_id: onuId, olt_node_id: String(r.fttr_olt_node_id || '') };
+                  const blocked = Boolean(r.blocked);
+                  btns.push(
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        class: 'btn btn-sm',
+                        disabled: isReplay,
+                        onClick: () => {
+                          if (onuId < 0) {
+                            ctx.store.toast('该从光猫当前缺少有效 ONU 编号', 'warn');
+                            return;
+                          }
+                          runAction(
+                            { ...base, cmd: 'reboot_onu' },
+                            `已下发重启指令：${label}`,
+                            '确认重启 FTTR 从光猫',
+                            `重启 ${label}`,
+                            '重启后该从光猫将短暂断链，约 40–120 秒后自动重新注册上线。',
+                            '确认重启',
+                            false
+                          );
+                        },
+                      },
+                      '重启'
+                    )
+                  );
+                  btns.push(
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        class: `btn btn-sm ${blocked ? '' : 'btn-danger'}`.trim(),
+                        disabled: isReplay,
+                        onClick: () => {
+                          if (onuId < 0) {
+                            ctx.store.toast('该从光猫当前缺少有效 ONU 编号', 'warn');
+                            return;
+                          }
+                          if (blocked) {
+                            postMeshNodeAction(
+                              ctx,
+                              { target, ...base, cmd: 'unisolate_onu' },
+                              `已解除隔离：${label}`,
+                              loadAndRender
+                            ).catch((err) =>
+                              ctx.store.toast(`操作失败：${err?.message || err}`, 'danger')
+                            );
+                          } else {
+                            runAction(
+                              { ...base, cmd: 'isolate_onu' },
+                              `已隔离从光猫：${label}`,
+                              '确认隔离 FTTR 从光猫',
+                              `隔离 ${label}`,
+                              '隔离后该从光猫将被阻断业务转发（PON 口隔离），须手动解除隔离或重启光猫才能恢复。',
+                              '确认隔离',
+                              true
+                            );
+                          }
+                        },
+                      },
+                      blocked ? '解除隔离' : '隔离'
+                    )
+                  );
+                  btns.push(
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        class: 'btn btn-sm btn-danger',
+                        disabled: isReplay,
+                        onClick: () =>
+                          runAction(
+                            { ...base, cmd: 'remove_node' },
+                            `已移除登记：${label}`,
+                            '确认移除 FTTR 从光猫登记',
+                            `移除 ${label}`,
+                            '将从 UCI 中删除该从光猫登记并热重载 FTTR 守护进程；若其仍在线会被重新发现。',
+                            '确认移除',
+                            true
+                          ),
+                      },
+                      '移除'
+                    )
+                  );
+                } else {
+                  if (caps.reboot) {
+                    btns.push(
+                      h(
+                        'button',
+                        {
+                          type: 'button',
+                          class: 'btn btn-sm',
+                          disabled: isReplay,
+                          onClick: () =>
+                            runAction(
+                              { cmd: 'reboot' },
+                              `已下发重启指令：${label}`,
+                              '确认重启 Mesh 节点',
+                              `重启 ${label}`,
+                              '重启后该节点及下挂终端将短暂断链，约 1–2 分钟后自动回连。',
+                              '确认重启',
+                              true
+                            ),
+                        },
+                        '重启'
+                      )
+                    );
+                  }
+                  if (caps.locate) {
+                    btns.push(
+                      h(
+                        'button',
+                        {
+                          type: 'button',
+                          class: 'btn btn-sm',
+                          disabled: isReplay,
+                          onClick: () =>
+                            postMeshNodeAction(
+                              ctx,
+                              { target, cmd: 'locate', onu_id: -1, olt_node_id: '' },
+                              `已触发节点定位闪烁：${label}`,
+                              loadAndRender
+                            ).catch((err) =>
+                              ctx.store.toast(`操作失败：${err?.message || err}`, 'danger')
+                            ),
+                        },
+                        '定位'
+                      )
+                    );
+                  } else if (caps.led) {
+                    btns.push(
+                      h(
+                        'button',
+                        {
+                          type: 'button',
+                          class: 'btn btn-sm',
+                          disabled: isReplay,
+                          onClick: () =>
+                            postMeshNodeAction(
+                              ctx,
+                              { target, cmd: 'led_off', onu_id: -1, olt_node_id: '' },
+                              `已关闭节点指示灯：${label}`,
+                              loadAndRender
+                            ).catch((err) =>
+                              ctx.store.toast(`操作失败：${err?.message || err}`, 'danger')
+                            ),
+                        },
+                        '灯光'
+                      )
+                    );
+                  }
+                }
+                return btns.length
+                  ? h('div', { class: 'row', style: { gap: '6px', flexWrap: 'wrap' } }, ...btns)
+                  : h('span', { style: { fontSize: '12px', color: 'var(--muted)' } }, '--');
+            },
             },
           ],
           nodes,

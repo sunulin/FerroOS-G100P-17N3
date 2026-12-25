@@ -52,12 +52,22 @@ zte,g100s-17n3|zte,zxen-g100s-17n3|zte,g100p-17n3-256m|zte,g100p-17n6)
 	ucidef_set_led_netdev "lan3" "LAN3" "green:lan3" "lan3" "link"
 	ucidef_set_led_netdev "lan5" "LAN5" "green:lan5" "lan5" "link"
 	;;
+zte,g100p-n3)
+	# Measured on hardware (2026-12-22): 内网1..4 lamps are pca9535_0 lines
+	# 10/12/13/14 and 内网5 is pca9535_1 @0x22 line 0. Use solid "link" mode
+	# only - the tx/rx modes leave the lamp stuck ON after the cable is
+	# unplugged (the trigger's oneshot blink restores the ON base state on
+	# the first packet) and make it poll the I2C expander every 100 ms.
+	for idx in 1 2 3 4 5; do
+		ucidef_set_led_netdev "lan$idx" "LAN$idx" "green:lan$idx" "lan$idx" "link"
+	done
+	;;
 *)
 	# Board-agnostic Ethernet socket LED discovery for direct-GE / PON ONUs:
 	# discover any DT-declared LED classdev whose function is lan1..lan4
 	# (either a SoC gpio-leds node like "green:lan2" or a PHY-attached LED
 	# like "14f02000.mdio:05:green:lan1").
-	for idx in 1 2 3 4; do
+	for idx in 1 2 3 4 5; do
 		port="lan$idx"
 		led_path=""
 		for cand in /sys/class/leds/*:"$port"; do

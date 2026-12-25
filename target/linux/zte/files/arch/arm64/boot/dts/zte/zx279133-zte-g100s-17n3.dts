@@ -406,6 +406,15 @@ fttr_i2c: &i2c1 {
 		 * the downstream port up (laser stays dark by default).
 		 */
 		zte,miniolt-enable;
+		/*
+		 * ZX279201 GPIO3/GPIO4 must be outputs driven high before the
+		 * UX3326S RX path is usable (stock does this at boot). Without
+		 * GPIO3 the mini-OLT sees bursts but the decoded bits are
+		 * near-random (no slave ever gets past O3); GPIO4 enables a
+		 * real RX optical-power reading. Mask 0x00ff00ff is applied
+		 * by zx201_board_gpio_init() in 433-mfd-zx279201.patch.
+		 */
+		zte,gpio-init = <0x00180018 0x00000018>;
 		gpio-controller;
 		#gpio-cells = <2>;
 		zte,fttr-i2c = <&fttr_i2c>;

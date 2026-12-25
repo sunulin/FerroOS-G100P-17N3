@@ -1533,6 +1533,7 @@ fn build_zte_fttrd_olt_live_json(raw_ubus: &str) -> Option<String> {
         model: String,
         online: bool,
         blocked: bool,
+        whitelisted: bool,
         state: String,
         distance_m: Option<f64>,
         olt_rx_dbm: Option<f64>,
@@ -1554,6 +1555,7 @@ fn build_zte_fttrd_olt_live_json(raw_ubus: &str) -> Option<String> {
             let model = extract_json_string(obj, "model").unwrap_or_default();
             let online = extract_json_bool(obj, "online").unwrap_or(false);
             let blocked = extract_json_bool(obj, "blocked").unwrap_or(false);
+            let whitelisted = extract_json_bool(obj, "whitelisted").unwrap_or(true);
             let state = extract_json_string(obj, "state").unwrap_or_else(|| {
                 if blocked {
                     "blocked".to_string()
@@ -1586,6 +1588,7 @@ fn build_zte_fttrd_olt_live_json(raw_ubus: &str) -> Option<String> {
                 model,
                 online,
                 blocked,
+                whitelisted,
                 state,
                 distance_m,
                 olt_rx_dbm,
@@ -1664,6 +1667,8 @@ fn build_zte_fttrd_olt_live_json(raw_ubus: &str) -> Option<String> {
         w.kv_str("厂商识别码", vendor);
         w.kv_bool("online", o.online);
         w.kv_bool("blocked", o.blocked);
+        w.kv_bool("whitelisted", o.whitelisted);
+        w.kv_bool("已登记白名单", o.whitelisted);
         w.kv_str("state", &o.state);
         w.kv_str("状态", status_zh);
         match o.distance_m {
@@ -1918,6 +1923,12 @@ pub fn handle_fttr_laser_req(
             None => "status".to_string(),
         }
     });
+    if matches!(
+        action.as_str(),
+        "reboot_onu" | "isolate_onu" | "unisolate_onu" | "rescan" | "save_onu" | "delete_onu"
+    ) {
+        return handle_fttr_onu_action(&action, body_str, sysroot, board, request_id);
+    }
     execute_fttr_laser_action(&action, sysroot, board, request_id)
 }
 
@@ -1927,6 +1938,417 @@ pub fn handle_fttr_laser(
     request_id: &str,
 ) -> HttpResponse {
     execute_fttr_laser_action("status", sysroot, board, request_id)
+}
+
+/// True when `sn` matches `^[A-Z]{4}[0-9A-Fa-f]{8}$` (12 chars) or is 16 hex digits (uppercase input).
+fn fttr_onu_sn_valid(sn: &str) -> bool {
+    let b = sn.as_bytes();
+    (b.len() == 12
+        && b[..4].iter().all(|c| c.is_ascii_uppercase())
+        && b[4..].iter().all(|c| c.is_ascii_hexdigit()))
+        || (b.len() == 16 && b.iter().all(|c| c.is_ascii_hexdigit()))
+}
+
+fn sanitize_fttr_onu_alias(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(32)
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+fn run_uci_live(uci: &str, args: &[&str]) -> Result<String, String> {
+    let (code, stdout, stderr) = crate::live_hw::run_cmd_capture_timeout(uci, args, 3000)?;
+    if code != 0 {
+        let err = if stderr.trim().is_empty() {
+            stdout.trim()
+        } else {
+            stderr.trim()
+        };
+        return Err(format!("uci {} exited {code}: {err}", args.join(" ")));
+    }
+    Ok(stdout.trim().to_string())
+}
+
+fn build_fttr_onu_action_receipt(
+    board: &BoardCapabilities,
+    action: &str,
+    detail: &str,
+    executed: bool,
+    exit_code: i32,
+    runtime_applied: bool,
+) -> Receipt5D {
+    Receipt5D {
+        config_saved: true,
+        runtime_applied,
+        hw_programmed: if executed && exit_code == 0 {
+            HwProgrammed::True
+        } else {
+            HwProgrammed::Unknown
+        },
+        evidence_verified: EvidenceLevel::Direct,
+        rollback_ready: true,
+        stage: if executed {
+            ExecutionStage::Observed
+        } else {
+            ExecutionStage::Accepted
+        },
+        health: if exit_code == 0 {
+            HealthStatus::Healthy
+        } else {
+            HealthStatus::Degraded
+        },
+        evidence: EvidenceLevel::Direct,
+        freshness: Freshness::Fresh,
+        support: board.fttr_uni56,
+        sampled_mono_ms: monotonic_ms(),
+        ttl_ms: 2000,
+        summary: format!("FTTR ONU action '{action}': {detail}"),
+    }
+}
+
+/// Per-ONU management actions multiplexed on `POST /api/wireless/fttr/laser`:
+/// - `reboot_onu` | `isolate_onu` | `unisolate_onu` | `rescan` → `ubus call zte.fttr action`
+/// - `save_onu` | `delete_onu` → UCI `zte_fttr` `onu` registry section(s) + `ubus call zte.fttr reload`
+fn handle_fttr_onu_action(
+    action: &str,
+    body: &str,
+    sysroot: Option<&Path>,
+    board: &BoardCapabilities,
+    request_id: &str,
+) -> HttpResponse {
+    if board.fttr_matrix.support_tier == FttrSupportTier::Unsupported {
+        return HttpResponse::error_json_reason(
+            409,
+            "BOARD_CAPABILITY_UNSUPPORTED",
+            &board.fttr_matrix.user_facing_note,
+            request_id,
+            "fttr_unsupported_on_board",
+        );
+    }
+    let ownership = inspect_olt_ownership_with_root(sysroot);
+    // ONU management is a normal (non-emergency) action: blocked while OLT owner conflict is active.
+    if ownership.has_conflict {
+        return HttpResponse::error_json_with_details(
+            409,
+            "OLT_OWNER_CONFLICT",
+            "competing OLT controller stack holds /dev/peripheral or UCI lock",
+            request_id,
+            &ownership.to_json(),
+        );
+    }
+    let live = sysroot.is_none() && is_live_openwrt_router();
+    let uci = if Path::new("/sbin/uci").exists() {
+        "/sbin/uci"
+    } else {
+        "uci"
+    };
+
+    if matches!(
+        action,
+        "reboot_onu" | "isolate_onu" | "unisolate_onu" | "rescan"
+    ) {
+        let onu_id = extract_json_u64(body, "onu_id")
+            .map(|v| v as i64)
+            .or_else(|| {
+                extract_json_string(body, "onu_id").and_then(|s| s.trim().parse::<i64>().ok())
+            })
+            .unwrap_or(-1);
+        let id_ok = if action == "rescan" {
+            (-1..=255).contains(&onu_id)
+        } else {
+            (0..=255).contains(&onu_id)
+        };
+        if !id_ok {
+            return HttpResponse::error_json(
+                400,
+                "VALIDATION_ERROR",
+                if action == "rescan" {
+                    "onu_id must be -1..255 for rescan"
+                } else {
+                    "onu_id must be 0..255 for reboot_onu/isolate_onu/unisolate_onu"
+                },
+                request_id,
+            );
+        }
+        let mut executed = false;
+        let mut exit_code: i32 = 0;
+        let mut result_json: Option<String> = None;
+        let mut detail = format!("FTTR ONU action '{action}' validated");
+        if live {
+            let arg_json = format!("{{\"onu_id\":{onu_id},\"cmd\":\"{action}\"}}");
+            match crate::live_hw::run_cmd_capture_timeout(
+                "ubus",
+                &["call", "zte.fttr", "action", &arg_json],
+                8000,
+            ) {
+                Ok((code, stdout, stderr)) => {
+                    let out = stdout.trim().to_string();
+                    if code != 0 {
+                        let err = if !stderr.trim().is_empty() {
+                            stderr.trim().to_string()
+                        } else if !out.is_empty() {
+                            out.clone()
+                        } else {
+                            "ubus zte.fttr action failed".to_string()
+                        };
+                        return HttpResponse::error_json(
+                            502,
+                            "FTTR_ONU_ACTION_FAILED",
+                            &format!("zte.fttr action '{action}' exited {code}: {err}"),
+                            request_id,
+                        );
+                    }
+                    if out.starts_with('{') && out.ends_with('}') {
+                        if extract_json_bool(&out, "ok") == Some(false) {
+                            let c = extract_json_u64(&out, "code").unwrap_or(1);
+                            return HttpResponse::error_json(
+                                502,
+                                "FTTR_ONU_ACTION_FAILED",
+                                &format!("zte.fttr action '{action}' failed (daemon code {c})"),
+                                request_id,
+                            );
+                        }
+                        result_json = Some(out);
+                    }
+                    executed = true;
+                    exit_code = code;
+                    detail = format!("FTTR ONU action '{action}' (onu_id={onu_id}) completed");
+                }
+                Err(e) => {
+                    return HttpResponse::error_json(500, "INTERNAL_ERROR", &e, request_id);
+                }
+            }
+        }
+        let receipt = build_fttr_onu_action_receipt(
+            board,
+            action,
+            &detail,
+            executed,
+            exit_code,
+            !live || (executed && exit_code == 0),
+        );
+        let mut w = JsonWriter::with_capacity(640);
+        w.begin_obj();
+        w.kv_str("board_id", &board.board_id);
+        w.kv_str("compatible", &board.compatible);
+        w.kv_bool("ok", true);
+        w.kv_str("action", action);
+        w.kv_i64("onu_id", onu_id);
+        w.kv_bool("executed", executed);
+        w.kv_i64("exit_code", exit_code as i64);
+        w.kv_str("message", &detail);
+        if let Some(ref rj) = result_json {
+            w.kv_raw("result", rj);
+        }
+        w.kv_raw("ownership", &ownership.to_json());
+        w.key("receipt");
+        receipt.write_json(&mut w);
+        w.end_obj();
+        return HttpResponse::json(200, w.into_string());
+    }
+
+    if action == "save_onu" {
+        let sn = extract_json_string(body, "sn")
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_uppercase();
+        if !fttr_onu_sn_valid(&sn) {
+            return HttpResponse::error_json(
+                400,
+                "VALIDATION_ERROR",
+                "sn must match ^[A-Z]{4}[0-9A-Fa-f]{8}$ or be 16 hex digits",
+                request_id,
+            );
+        }
+        let alias = sanitize_fttr_onu_alias(&extract_json_string(body, "alias").unwrap_or_default());
+        let whitelisted = extract_json_bool(body, "whitelisted").unwrap_or(true);
+        let mut section = format!("onu_{}", sn.to_ascii_lowercase());
+        let mut existed_named = false;
+        let mut executed = false;
+        let mut reload_ok = false;
+        if live {
+            let secs = crate::domains_net::parse_uci_file(Path::new("/etc/config/zte_fttr"));
+            let mut anon_ref: Option<String> = None;
+            let mut onu_idx = 0usize;
+            for s in &secs {
+                if s.stype != "onu" {
+                    continue;
+                }
+                let cur_ref = if s.name.starts_with('@') {
+                    format!("@onu[{onu_idx}]")
+                } else {
+                    s.name.clone()
+                };
+                onu_idx += 1;
+                if let Some(s_sn) = s.opt("sn") {
+                    if s_sn.eq_ignore_ascii_case(&sn) {
+                        if s.name.starts_with('@') {
+                            if anon_ref.is_none() {
+                                anon_ref = Some(cur_ref);
+                            }
+                        } else {
+                            section = s.name.clone();
+                            existed_named = true;
+                        }
+                    }
+                }
+            }
+            if !existed_named {
+                if let Some(aref) = anon_ref {
+                    let _ = run_uci_live(uci, &["-q", "delete", &format!("zte_fttr.{aref}")]);
+                }
+                if let Err(e) = run_uci_live(uci, &["set", &format!("zte_fttr.{section}=onu")]) {
+                    return HttpResponse::error_json(500, "UCI_APPLY_ERROR", &e, request_id);
+                }
+            }
+            for kv in [
+                format!("zte_fttr.{section}.sn={sn}"),
+                format!(
+                    "zte_fttr.{section}.whitelisted={}",
+                    if whitelisted { "1" } else { "0" }
+                ),
+            ] {
+                if let Err(e) = run_uci_live(uci, &["set", &kv]) {
+                    return HttpResponse::error_json(500, "UCI_APPLY_ERROR", &e, request_id);
+                }
+            }
+            if alias.is_empty() {
+                let _ =
+                    run_uci_live(uci, &["-q", "delete", &format!("zte_fttr.{section}.alias")]);
+            } else if let Err(e) =
+                run_uci_live(uci, &["set", &format!("zte_fttr.{section}.alias={alias}")])
+            {
+                return HttpResponse::error_json(500, "UCI_APPLY_ERROR", &e, request_id);
+            }
+            if let Err(e) = run_uci_live(uci, &["commit", "zte_fttr"]) {
+                return HttpResponse::error_json(500, "UCI_APPLY_ERROR", &e, request_id);
+            }
+            executed = true;
+            reload_ok = crate::live_hw::run_cmd_capture_timeout(
+                "ubus",
+                &["call", "zte.fttr", "reload"],
+                5000,
+            )
+            .map(|(c, _, _)| c == 0)
+            .unwrap_or(false);
+        }
+        let detail = if live {
+            format!("FTTR ONU registry saved: sn={sn} alias={alias} whitelisted={whitelisted}")
+        } else {
+            format!("FTTR ONU registry change staged: sn={sn} alias={alias} whitelisted={whitelisted}")
+        };
+        let receipt =
+            build_fttr_onu_action_receipt(board, action, &detail, executed, 0, !live || reload_ok);
+        let mut w = JsonWriter::with_capacity(640);
+        w.begin_obj();
+        w.kv_str("board_id", &board.board_id);
+        w.kv_str("compatible", &board.compatible);
+        w.kv_bool("ok", true);
+        w.kv_str("action", action);
+        w.kv_str("sn", &sn);
+        w.kv_str("alias", &alias);
+        w.kv_bool("whitelisted", whitelisted);
+        w.kv_str("section", &section);
+        w.kv_bool("executed", executed);
+        w.kv_bool("reloaded", reload_ok);
+        w.kv_str("message", &detail);
+        w.kv_raw("ownership", &ownership.to_json());
+        w.key("receipt");
+        receipt.write_json(&mut w);
+        w.end_obj();
+        return HttpResponse::json(200, w.into_string());
+    }
+
+    // delete_onu
+    let sn = extract_json_string(body, "sn")
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_uppercase();
+    if !fttr_onu_sn_valid(&sn) {
+        return HttpResponse::error_json(
+            400,
+            "VALIDATION_ERROR",
+            "sn must match ^[A-Z]{4}[0-9A-Fa-f]{8}$ or be 16 hex digits",
+            request_id,
+        );
+    }
+    let mut named: Vec<String> = Vec::new();
+    let mut anon: Vec<String> = Vec::new();
+    let mut executed = false;
+    if live {
+        let secs = crate::domains_net::parse_uci_file(Path::new("/etc/config/zte_fttr"));
+        let mut onu_idx = 0usize;
+        for s in &secs {
+            if s.stype != "onu" {
+                continue;
+            }
+            let cur_ref = if s.name.starts_with('@') {
+                format!("@onu[{onu_idx}]")
+            } else {
+                s.name.clone()
+            };
+            onu_idx += 1;
+            if let Some(s_sn) = s.opt("sn") {
+                if s_sn.eq_ignore_ascii_case(&sn) {
+                    if s.name.starts_with('@') {
+                        anon.push(cur_ref);
+                    } else {
+                        named.push(cur_ref);
+                    }
+                }
+            }
+        }
+        if named.is_empty() && anon.is_empty() {
+            return HttpResponse::error_json(
+                404,
+                "NOT_FOUND",
+                &format!("no registered FTTR ONU with sn {sn}"),
+                request_id,
+            );
+        }
+        for r in anon.iter().rev() {
+            let _ = run_uci_live(uci, &["-q", "delete", &format!("zte_fttr.{r}")]);
+        }
+        for r in &named {
+            let _ = run_uci_live(uci, &["-q", "delete", &format!("zte_fttr.{r}")]);
+        }
+        if let Err(e) = run_uci_live(uci, &["commit", "zte_fttr"]) {
+            return HttpResponse::error_json(500, "UCI_APPLY_ERROR", &e, request_id);
+        }
+        executed = true;
+    }
+    let reload_ok = if executed {
+        crate::live_hw::run_cmd_capture_timeout("ubus", &["call", "zte.fttr", "reload"], 5000)
+            .map(|(c, _, _)| c == 0)
+            .unwrap_or(false)
+    } else {
+        false
+    };
+    let deleted = named.len() + anon.len();
+    let detail = format!("FTTR ONU registry entry removed: sn={sn} (deleted {deleted} section(s))");
+    let receipt =
+        build_fttr_onu_action_receipt(board, action, &detail, executed, 0, !live || reload_ok);
+    let mut w = JsonWriter::with_capacity(640);
+    w.begin_obj();
+    w.kv_str("board_id", &board.board_id);
+    w.kv_str("compatible", &board.compatible);
+    w.kv_bool("ok", true);
+    w.kv_str("action", action);
+    w.kv_str("sn", &sn);
+    w.kv_u64("deleted", deleted as u64);
+    w.kv_bool("executed", executed);
+    w.kv_bool("reloaded", reload_ok);
+    w.kv_str("message", &detail);
+    w.kv_raw("ownership", &ownership.to_json());
+    w.key("receipt");
+    receipt.write_json(&mut w);
+    w.end_obj();
+    HttpResponse::json(200, w.into_string())
 }
 
 fn execute_fttr_laser_action(

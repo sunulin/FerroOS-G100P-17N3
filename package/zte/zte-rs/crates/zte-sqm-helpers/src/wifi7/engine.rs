@@ -270,6 +270,16 @@ impl Wifi7Context {
             }
         }
 
+        // G100P-N3 hardware is Wi-Fi 6 (MediaTek MT7916): no EHT/MLO support at all.
+        if let Ok(compat) = fs::read("/proc/device-tree/compatible") {
+            let compat_str = String::from_utf8_lossy(&compat);
+            if compat_str.contains("g100p-n3") {
+                self.state.reason =
+                    "本机硬件为 Wi-Fi 6（MediaTek MT7916），不支持 Wi-Fi 7 MLO 双频聚合".to_string();
+                return;
+            }
+        }
+
         let (Some(low), Some(high)) = (low_sec, high_sec) else {
             self.state.reason =
                 "请先开启 2.4 GHz 和 5 GHz，并将两路均设为 802.11be（EHT）".to_string();

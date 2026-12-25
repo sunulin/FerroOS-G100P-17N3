@@ -150,6 +150,26 @@ fttr_set_miniolt_power() {
 	return 0
 }
 
+# Upstream GPON RX rate of the companion mini-OLT SerDes:
+#   gpon-sym -> 2.488G US (kernel applies the plain zx201_pon_gpon_profile)
+#   gpon     -> 1.244G US (kernel applies the OEM 1250m overrides)
+# Boards whose companion lacks greg_xgpon_sel[11:10] (2x oversampling) need
+# the native 1.244G rate, otherwise the ONU's upstream bursts are received
+# but every PLOAMu fails its CRC (delimiter bit_shift 3..7).
+fttr_us_mode() {
+	local m board
+
+	m="$(uci -q get zte_fttr.global.us_mode)"
+	case "$m" in
+		gpon|gpon-sym) printf '%s\n' "$m"; return ;;
+	esac
+	board="$(cat /tmp/sysinfo/board_name 2>/dev/null)"
+	case "$board" in
+		zte,g100p-n3) printf '%s\n' gpon ;;
+		*) printf '%s\n' gpon-sym ;;
+	esac
+}
+
 fttr_set_kdat_enable() {
 	local want="$1"
 	local p="/sys/class/net/fttr0/device/fttr_enable"
@@ -207,7 +227,7 @@ start_service() {
 		fttr_unlock
 		return 1
 	fi
-	if ! fttr_set_miniolt_power 1; then
+	if ! fttr_set_miniolt_power "$(fttr_us_mode)"; then
 		logger -t zte-fttrd -p daemon.err "miniolt_power=1 failed; aborting FTTR start"
 		fttr_unlock
 		return 1

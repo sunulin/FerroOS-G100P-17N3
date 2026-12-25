@@ -37,3 +37,6 @@ git-src
 .ccache
 .vscode*
 /out-g100p-256m/
+/artifacts-g100p-n3/*.bin
+/artifacts-g100p-n3/*.itb
+/artifacts-g100p-n3/*.img

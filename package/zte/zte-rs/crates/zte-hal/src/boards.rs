@@ -725,6 +725,69 @@ pub const BOARD_G7615_132: BoardProfile = BoardProfile {
     has_usb3: true,
 };
 
+/// ZTE ZXEN G100P-N3: Wi-Fi 6 AX3000 (MediaTek MT7916, DBDC on two 1-lane PCIe
+/// root complexes), 512 MiB RAM / 512 MiB SPI-NAND, 464 MiB single-UBI layout.
+/// Downstream FTTR mini-OLT is inherited from the G100S/P-17N3 wiring:
+/// ZX279201 companion (ssp0.0) + UX3326S BOSA on optical i2c1 @ 0x60 with the
+/// stock 5744-byte /bob_ux3326s.bin calibration from `parameter tags`.
+pub const BOARD_G100P_N3: BoardProfile = BoardProfile {
+    compatible: "zte,g100p-n3",
+    aliases: &["zte,zxen-g100p-n3", "g100p-n3"],
+    model: "ZTE ZXEN G100P-N3",
+    board_vid: 2,
+    soc: SocFamily::Zx279133,
+    ram_mb: 512,
+    flash: FlashLayout {
+        flash_mb: 512,
+        ubi_mb: 464,
+        kernel_mb: 16,
+        kernel_offset: 0x01c0_0000,
+        ubi_offset: 0x02c0_0000,
+        peb_kib: 256,
+        compat_version: "2.0",
+        paramtag_mtd: "parameter tags",
+        wlan_mtd: "wlan",
+    },
+    optical: OpticalBusSpec {
+        upstream_i2c_bus: 0,
+        upstream_bosa_chip: "GN28L95",
+        upstream_i2c_addr: 0x50,
+        txp_gpio: "gpio2.2",
+        pon_power_gpio: None,
+        fttr_i2c_bus: Some(1),
+        fttr_bosa_chip: Some("UX3326S"),
+        fttr_i2c_addr: Some(0x60),
+        fttr_cal_file: Some("/bob_ux3326s.bin"),
+        companion_chip: Some("ZX279201"),
+        companion_spi_bus: Some("ssp0.0"),
+    },
+    wifi: WifiSpec {
+        chipset: "MT7916",
+        standard: "Wi-Fi 6 AX3000 DBDC",
+        pci_id: "14c3:7906",
+        caldata_source: "jffs2:mtd:wlan:/caldata",
+        eeprom_file: "mediatek/mt7916_eeprom.bin",
+        woe_supported: true,
+        woe_tcf_supported: false,
+        woe_ext_desc_32b: false,
+        mlo_supported: false,
+        max_24g_bw_mhz: 40,
+        max_5g_bw_mhz: 160,
+    },
+    thermal_cpu: ThermalCpuSpec {
+        hwmon_name: "zx279133_pvt",
+        fixed_vcore_rail: true,
+        min_cpu_mhz: 500,
+        max_cpu_mhz: 1200,
+        blocked_mhz: BLOCKED_1300_1400,
+        throttle_temp_c: 85,
+        critical_temp_c: 100,
+    },
+    ports: G100_PORTS,
+    has_usb2: true,
+    has_usb3: true,
+};
+
 /// Canonical registry of all supported ZTE ZX279133 / ZX279132 boards.
 pub static ALL_BOARDS: &[BoardProfile] = &[
     BOARD_G100S_17N3,
@@ -734,6 +797,7 @@ pub static ALL_BOARDS: &[BoardProfile] = &[
     BOARD_G7615V2,
     BOARD_G7715V5,
     BOARD_G7615_132,
+    BOARD_G100P_N3,
 ];
 
 impl BoardProfile {

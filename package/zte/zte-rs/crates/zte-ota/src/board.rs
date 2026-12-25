@@ -170,6 +170,7 @@ pub fn normalize_board(raw: &str) -> String {
         "zte_g100p-17n6" | "zte,zxen-g100p-17n6" | "zte_zxen-g100p-17n6" => {
             "zte,g100p-17n6".to_string()
         }
+        "zte,zxen-g100p-n3" | "zte_zxen-g100p-n3" | "zte_g100p-n3" => "zte,g100p-n3".to_string(),
         "zte_f7715tv3" => "zte,f7715tv3".to_string(),
         _ => lowered,
     }
@@ -181,6 +182,7 @@ pub fn board_display_label(board: &str) -> &'static str {
         "zte,g100s-17n3" => "ZTE G100S-17N3",
         "zte,g100p-17n3-256m" => "ZTE G100P-17N3 (256M)",
         "zte,g100p-17n6" => "ZTE G100P-17N6 (512M)",
+        "zte,g100p-n3" => "ZTE G100P-N3",
         "zte,f7715tv3" => "ZTE F7715TV3 (256M)",
         _ => "Unknown ZTE Device",
     }
@@ -312,6 +314,23 @@ pub fn infer_compat_version(board: &str, parts: &[MtdPartition]) -> (Option<Stri
                 (
                     None,
                     format!("Unsupported G100S UBI size (0x{:08x})", u.size),
+                )
+            }
+        }
+        "zte,g100p-n3" => {
+            if rescue.is_none()
+                && u.size == 0x1d00_0000
+                && k.erasesize == 0x40000
+                && u.erasesize == 0x40000
+            {
+                (
+                    Some("2.0".to_string()),
+                    "464 MiB UBI layout (compat 2.0)".to_string(),
+                )
+            } else {
+                (
+                    None,
+                    format!("Unsupported G100P-N3 UBI layout (ubi=0x{:08x})", u.size),
                 )
             }
         }
