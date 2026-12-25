@@ -7472,8 +7472,88 @@ fn apply_live_wireless_roaming(body: &str) -> Result<bool, String> {
 
 const MESH_SYNC_UBUS_ARGS: &[&str] = &["call", "zte.mesh", "sync_all"];
 const MESH_PAIR_UBUS_METHOD: &str = "open_pair_window";
+const MESH_NODE_ACTION_UBUS_METHOD: &str = "node_action";
+/// Whitelisted `zte.mesh node_action` commands forwarded to `zte-meshd` (per-node management:
+/// FTTR slave ONU reboot/isolate + mesh node reboot/LED/locate/remove).
+const MESH_NODE_ACTION_CMDS: &[&str] = &[
+    "reboot_onu",
+    "isolate_onu",
+    "unisolate_onu",
+    "remove_node",
+    "reboot",
+    "led_on",
+    "led_off",
+    "locate",
+    "all_leds_on",
+    "all_leds_off",
+];
 
-fn apply_live_wireless_mesh(body: &str, action: &str) -> Result<bool, String> {
+fn mesh_node_token_valid(s: &str, allow_empty: bool) -> bool {
+    if s.is_empty() {
+        return allow_empty;
+    }
+    s.len() <= 64
+        && s.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':' | b'.')
+        })
+}
+
+fn apply_live_wireless_mesh(body: &str, action: &str) -> Result<(bool, Option<String>), String> {
+    if action == "node_action" {
+        let target = extract_json_string(body, "target")
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        if !mesh_node_token_valid(&target, false) {
+            return Err("node_action requires a valid target node_id".to_string());
+        }
+        let cmd = extract_json_string(body, "cmd").unwrap_or_default();
+        if !MESH_NODE_ACTION_CMDS.contains(&cmd.as_str()) {
+            return Err(format!(
+                "node_action cmd must be one of {}",
+                MESH_NODE_ACTION_CMDS.join("|")
+            ));
+        }
+        let onu_id = extract_json_i64_flex(body, "onu_id").unwrap_or(-1);
+        if !(-1..=255).contains(&onu_id) {
+            return Err("onu_id must be -1..255".to_string());
+        }
+        let olt = extract_json_string(body, "olt_node_id")
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        if !mesh_node_token_valid(&olt, true) {
+            return Err("olt_node_id contains invalid characters".to_string());
+        }
+        let arg_json = format!(
+            "{{\"target\":\"{target}\",\"cmd\":\"{cmd}\",\"onu_id\":{onu_id},\"olt_node_id\":\"{olt}\"}}"
+        );
+        let (code, stdout, stderr) = crate::live_hw::run_cmd_capture_timeout(
+            "ubus",
+            &["call", "zte.mesh", MESH_NODE_ACTION_UBUS_METHOD, &arg_json],
+            8000,
+        )?;
+        let out = stdout.trim().to_string();
+        if code != 0 {
+            let err = if !stderr.trim().is_empty() {
+                stderr.trim()
+            } else if !out.is_empty() {
+                out.as_str()
+            } else {
+                "ubus node_action failed"
+            };
+            return Err(format!("zte.mesh node_action exited {code}: {err}"));
+        }
+        if out.starts_with('{') && out.ends_with('}') {
+            if extract_json_bool(&out, "ok") == Some(false) {
+                let err = extract_json_string(&out, "error")
+                    .unwrap_or_else(|| "node_action rejected by zte-meshd".to_string());
+                return Err(format!("zte.mesh node_action failed: {err}"));
+            }
+            return Ok((true, Some(out)));
+        }
+        return Ok((true, Some("{\"ok\":true}".to_string())));
+    }
     if matches!(action, "scan" | "open_pair_window") {
         let secs = extract_json_u64_flex(body, "seconds")
             .unwrap_or(120)
@@ -7494,7 +7574,7 @@ fn apply_live_wireless_mesh(body: &str, action: &str) -> Result<bool, String> {
             };
             return Err(format!("zte.mesh {MESH_PAIR_UBUS_METHOD} exited {code}: {err}"));
         }
-        return Ok(true);
+        return Ok((true, None));
     }
     if matches!(action, "sync" | "sync_all") {
         // Issue #24 + #27-1: dispatch real `ubus call zte.mesh sync_all` synchronously with honest error check.
@@ -7510,7 +7590,7 @@ fn apply_live_wireless_mesh(body: &str, action: &str) -> Result<bool, String> {
             };
             return Err(format!("zte.mesh sync_all exited {code}: {err}"));
         }
-        return Ok(true);
+        return Ok((true, None));
     }
     let _ = run_uci_set_kv("zte_mesh.global", "mesh");
     let enabled_opt = extract_json_bool(body, "enabled");
@@ -7542,7 +7622,7 @@ fn apply_live_wireless_mesh(body: &str, action: &str) -> Result<bool, String> {
                 let _ = crate::live_hw::run_cmd_capture_timeout("ubus", MESH_SYNC_UBUS_ARGS, 5000);
             });
     }
-    Ok(true)
+    Ok((true, None))
 }
 
 pub fn handle_wireless_state_post(
@@ -7733,16 +7813,20 @@ pub fn handle_wireless_state_post(
     }
 
     let mut applied_live = false;
+    let mut live_result_json: Option<String> = None;
     if is_live_openwrt_host(tx_state_dir) {
-        let res = match domain {
-            "radios" => apply_live_wireless_radios(body),
-            "ssids" => apply_live_wireless_ssids(body, &action),
-            "roaming" => apply_live_wireless_roaming(body),
+        let res: Result<(bool, Option<String>), String> = match domain {
+            "radios" => apply_live_wireless_radios(body).map(|b| (b, None)),
+            "ssids" => apply_live_wireless_ssids(body, &action).map(|b| (b, None)),
+            "roaming" => apply_live_wireless_roaming(body).map(|b| (b, None)),
             "mesh" => apply_live_wireless_mesh(body, &action),
-            _ => Ok(false),
+            _ => Ok((false, None)),
         };
         match res {
-            Ok(applied) => applied_live = applied,
+            Ok((applied, live_json)) => {
+                applied_live = applied;
+                live_result_json = live_json;
+            }
             Err(e) => return HttpResponse::error_json(500, "UCI_APPLY_ERROR", &e, request_id),
         }
     }
@@ -7761,6 +7845,12 @@ pub fn handle_wireless_state_post(
     write_board_header(&mut w, board);
     w.kv_str("domain", domain);
     w.kv_str("action", &action);
+    if domain == "mesh" {
+        w.kv_bool("ok", true);
+        if let Some(ref lj) = live_result_json {
+            w.kv_raw("result", lj);
+        }
+    }
     w.kv_bool("saved", true);
     w.kv_bool("applied_live", applied_live);
     w.key("receipt");

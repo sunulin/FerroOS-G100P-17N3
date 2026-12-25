@@ -58,9 +58,6 @@ const CHANNELS_5G = [
 ];
 
 const HTMODE_5G = [
-  ['EHT160', 'Wi-Fi 7 · 160 MHz (EHT160)'],
-  ['EHT80', 'Wi-Fi 7 · 80 MHz (EHT80)'],
-  ['EHT40', 'Wi-Fi 7 · 40 MHz (EHT40)'],
   ['HE160', 'Wi-Fi 6 · 160 MHz (HE160)'],
   ['HE80', 'Wi-Fi 6 · 80 MHz (HE80)'],
   ['HE40', 'Wi-Fi 6 · 40 MHz (HE40)'],
@@ -68,8 +65,6 @@ const HTMODE_5G = [
 ];
 
 const HTMODE_2G = [
-  ['EHT40', 'Wi-Fi 7 · 40 MHz (EHT40)'],
-  ['EHT20', 'Wi-Fi 7 · 20 MHz (EHT20)'],
   ['HE40', 'Wi-Fi 6 · 40 MHz (HE40)'],
   ['HE20', 'Wi-Fi 6 · 20 MHz (HE20)'],
   ['HT40', 'Wi-Fi 4 · 40 MHz (HT40)'],
@@ -87,7 +82,7 @@ const TXPOWER_OPTIONS = [
 ];
 
 const ENC_OPTIONS = [
-  ['sae', 'WPA3-SAE（推荐 · Wi-Fi 7）'],
+  ['sae', 'WPA3-SAE（推荐）'],
   ['sae-mixed', 'WPA2 / WPA3 混合（最佳兼容）'],
   ['psk2', 'WPA2-PSK（传统终端兼容）'],
   ['none', '开放无密码（不加密）'],
@@ -312,7 +307,7 @@ function resolveMruState(mruLive) {
       on: false,
       badgeTone: 'muted',
       badgeText: '暂不可用',
-      reason: reason || '请先在 5 GHz 启用 Wi-Fi 7 热点。',
+      reason: reason || '请先在 5 GHz 启用热点。',
     };
   }
   if (pending) {
@@ -418,12 +413,12 @@ function openMloConfirmModal(ctx, { nextVal, mlo, onConfirmed }) {
     nextVal
       ? renderAlert(
           'info',
-          '即将开启 Wi-Fi 7 MLO 双频多链路聚合',
-          '开启后 2.4G 与 5G 将自动聚合为同一 Wi-Fi 7 MLO 网络（需 WPA3-SAE 加密），无线射频会完整重启，切换约需 5–8 秒。'
+          '即将开启 MLO 双频多链路聚合',
+          '开启后 2.4G 与 5G 将自动聚合为同一 MLO 网络（需 WPA3-SAE 加密），无线射频会完整重启，切换约需 5–8 秒。'
         )
       : renderAlert(
           'warn',
-          '即将关闭 Wi-Fi 7 MLO 双频聚合',
+          '即将关闭 MLO 双频聚合',
           '关闭后将自动恢复原 2.4G / 5G 独立分频热点，当前无线终端会短暂断开重连，切换约需 5–8 秒。'
         ),
     mlo?.ssid
@@ -433,7 +428,7 @@ function openMloConfirmModal(ctx, { nextVal, mlo, onConfirmed }) {
           h('dt', null, '当前 MLO 网络名'),
           h('dd', { class: 'mono' }, mlo.ssid),
           h('dt', null, '操作后模式'),
-          h('dd', null, nextVal ? '2.4G / 5G 双频合一 (Wi-Fi 7 MLO)' : '2.4G / 5G 独立分频热点')
+          h('dd', null, nextVal ? '2.4G / 5G 双频合一 (MLO)' : '2.4G / 5G 独立分频热点')
         )
       : null
   );
@@ -464,7 +459,7 @@ function openMloConfirmModal(ctx, { nextVal, mlo, onConfirmed }) {
   });
 
   ctx.store.openModal(
-    nextVal ? '开启 Wi-Fi 7 MLO 双频聚合' : '关闭 Wi-Fi 7 MLO 双频聚合',
+    nextVal ? '开启 MLO 双频聚合' : '关闭 MLO 双频聚合',
     body,
     h(
       'div',
@@ -515,7 +510,7 @@ function openSsidModal(
   });
 
   const bandOptions = lockedToMlo
-    ? [['mlo', '2.4G / 5G 双频合一 (Wi-Fi 7 MLO)']]
+    ? [['mlo', '2.4G / 5G 双频合一 (MLO)']]
     : [
         ['2g', `2.4 GHz 广覆盖频段 (${radioMap.r2g})`],
         ['5g', `5 GHz 高速频段 (${radioMap.r5g})`],
@@ -602,8 +597,8 @@ function openSsidModal(
   mloEncWarn.appendChild(
     renderAlert(
       'warn',
-      'Wi-Fi 7 MLO 加密提醒',
-      h('div', null, '双频 Wi-Fi 7 MLO 协议要求启用 WPA3-SAE 或 WPA2/WPA3 混合加密。', h('div', null, fixMloEncBtn))
+      'MLO 加密提醒',
+      h('div', null, '双频 MLO 协议要求启用 WPA3-SAE 或 WPA2/WPA3 混合加密。', h('div', null, fixMloEncBtn))
     )
   );
 
@@ -681,8 +676,8 @@ function openSsidModal(
     lockedToMlo
       ? renderAlert(
           'info',
-          '当前为 Wi-Fi 7 MLO 双频合一网络',
-          '工作频段已锁定为 2.4G / 5G 聚合以防误拆；如需独立设置 2.4G 与 5G 名称密码，请先在页面顶部关闭 Wi-Fi 7 MLO。'
+          '当前为 MLO 双频合一网络',
+          '工作频段已锁定为 2.4G / 5G 聚合以防误拆；如需独立设置 2.4G 与 5G 名称密码，请先在页面顶部关闭 MLO。'
         )
       : null,
     h('div', { class: 'field' }, h('label', null, 'Wi-Fi 名称 (SSID)'), ssidIn),
@@ -755,7 +750,7 @@ function openSsidModal(
     const encryption = encSel.value;
     const bandKey = lockedToMlo ? 'mlo' : bandSel.value;
     if (bandKey === 'mlo' && (encryption === 'psk2' || encryption === 'none')) {
-      ctx.store.toast('双频 Wi-Fi 7 MLO 请使用 WPA3-SAE 或 WPA2/WPA3 混合加密', 'warn');
+      ctx.store.toast('双频 MLO 请使用 WPA3-SAE 或 WPA2/WPA3 混合加密', 'warn');
       return;
     }
 
@@ -996,7 +991,7 @@ function renderUnifiedMloCard(
     h(
       'div',
       { class: 'row', style: { gap: '8px', flex: '1 1 200px', minWidth: 0 } },
-      h('h3', { style: { wordBreak: 'break-word' } }, '2.4G / 5G 双频合一网络 (Wi-Fi 7 MLO)'),
+      h('h3', { style: { wordBreak: 'break-word' } }, '2.4G / 5G 双频合一网络 (MLO)'),
       renderBadge(
         broadcastDisabled ? 'muted' : anyApReady ? 'ok' : 'warn',
         broadcastDisabled ? '已停用' : anyApReady ? '广播中' : '未就绪'
@@ -1151,9 +1146,9 @@ function renderUnifiedMloCard(
     (v) => `${v} · 自定义地区`
   );
   const ch2gSel = buildSelect(CHANNELS_2G, radio2g?.channel || 'auto', (v) => `信道 ${v}`);
-  const ht2gSel = buildSelect(HTMODE_2G, radio2g?.htmode || 'EHT40');
+  const ht2gSel = buildSelect(HTMODE_2G, radio2g?.htmode || 'HE40');
   const ch5gSel = buildSelect(CHANNELS_5G, radio5g?.channel || 'auto', (v) => `信道 ${v}`);
-  const ht5gSel = buildSelect(HTMODE_5G, radio5g?.htmode || 'EHT160');
+  const ht5gSel = buildSelect(HTMODE_5G, radio5g?.htmode || 'HE160');
   const pwr5gCtrl = buildTxPowerControl(radio5g?.txpower ?? 'auto');
 
   const saveAllBtn = h(
@@ -1288,7 +1283,7 @@ function renderSplitBandCard(
   );
 
   const chSel = buildSelect(is5g ? CHANNELS_5G : CHANNELS_2G, radio?.channel || 'auto', (v) => `信道 ${v}`);
-  const htSel = buildSelect(is5g ? HTMODE_5G : HTMODE_2G, radio?.htmode || (is5g ? 'EHT160' : 'EHT40'));
+  const htSel = buildSelect(is5g ? HTMODE_5G : HTMODE_2G, radio?.htmode || (is5g ? 'HE160' : 'HE40'));
   const countrySel = buildSelect(COUNTRY_OPTIONS, radio?.country || 'CN', (v) => `${v} · 自定义地区`);
   const pwrCtrl = buildTxPowerControl(radio?.txpower ?? 'auto');
 
@@ -1487,7 +1482,7 @@ function renderSplitBandCard(
       h(
         'div',
         { class: 'row', style: { gap: '6px' } },
-        radio?.mlo_capable ? renderBadge('info', 'Wi-Fi 7 就绪') : null,
+        radio?.mlo_capable ? renderBadge('info', 'Wi-Fi 6 就绪') : null,
         h('span', { class: 'mono', style: { fontSize: '12px', color: 'var(--muted)' } }, `主接口 ${radio?.primary_ifname || radioName}`)
       ),
       saveBtn
@@ -1585,7 +1580,7 @@ export async function renderRadiosTab(ctx, opts = {}) {
         'div',
         { class: 'stat-grid', style: { gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 155px), 1fr))' } },
         renderStatTile(
-          'Wi-Fi 7 MLO',
+          'MLO',
           mloState.tileValue,
           !mloSupported && mloReason
             ? mloReason
@@ -1615,18 +1610,18 @@ export async function renderRadiosTab(ctx, opts = {}) {
       )
     );
 
-    // 2. Wi-Fi 7 MLO & MRU symmetric dual Apple-switch cards
+    // 2. MLO & MRU symmetric dual Apple-switch cards
     const mloNote = h(
       'div',
       { style: { fontSize: '12.5px', color: 'var(--muted)', lineHeight: '1.55' } },
-      '开启后 2.4G 与 5G 自动聚合为同一 Wi-Fi 7 MLO 网络，需 WPA3-SAE；关闭将自动恢复原分频热点，切换约需 5–8 秒。'
+      '开启后 2.4G 与 5G 自动聚合为同一 MLO 网络，需 WPA3-SAE；关闭将自动恢复原分频热点，切换约需 5–8 秒。'
     );
     const mloChk = h('input', {
       type: 'checkbox',
       class: 'apple-switch',
       checked: mloState.on,
       disabled: isReplay || !mloSupported,
-      'aria-label': 'Wi-Fi 7 MLO 双频多链路聚合开关',
+      'aria-label': 'MLO 双频多链路聚合开关',
     });
     const mloStatusText = h(
       'span',
@@ -1648,7 +1643,7 @@ export async function renderRadiosTab(ctx, opts = {}) {
           mloChk.checked = confirmedVal;
           mloChk.disabled = true;
           mloStatusText.textContent = '切换中…';
-          mloNote.textContent = '正在切换 Wi-Fi 7 MLO 并重载双频射频，约 5–8 秒恢复并自动刷新状态…';
+          mloNote.textContent = '正在切换 MLO 并重载双频射频，约 5–8 秒恢复并自动刷新状态…';
           pendingMloTimer = setTimeout(() => {
             pendingMloTimer = null;
             if (wrap.isConnected !== false) loadAndRender();
@@ -1664,7 +1659,7 @@ export async function renderRadiosTab(ctx, opts = {}) {
         h(
           'div',
           { class: 'row', style: { gap: '8px', flex: '1 1 180px', minWidth: 0 } },
-          h('h3', { style: { wordBreak: 'break-word' } }, 'Wi-Fi 7 MLO 双频多链路聚合'),
+          h('h3', { style: { wordBreak: 'break-word' } }, 'MLO 双频多链路聚合'),
           renderBadge(mloState.badgeTone, mloState.badgeText)
         ),
         h(
@@ -1696,11 +1691,11 @@ export async function renderRadiosTab(ctx, opts = {}) {
         !mloSupported
           ? renderAlert(
               'warn',
-              '当前无法开启 Wi-Fi 7 MLO',
+              '当前无法开启 MLO',
               h(
                 'div',
                 { class: 'stack', style: { gap: '8px', marginTop: '4px' } },
-                h('div', null, mloReason || '当前无线配置不满足 Wi-Fi 7 MLO 开启条件，已禁用开关防误触。'),
+                h('div', null, mloReason || '当前无线配置不满足 MLO 开启条件，已禁用开关防误触。'),
                 /802\.11r|漫游/i.test(mloReason)
                   ? h(
                       'div',
@@ -1733,7 +1728,7 @@ export async function renderRadiosTab(ctx, opts = {}) {
       class: 'apple-switch',
       checked: mruState.on,
       disabled: isReplay || !mruState.supported,
-      'aria-label': 'Wi-Fi 7 MRU 前导码打孔抗干扰开关',
+      'aria-label': 'MRU 前导码打孔抗干扰开关',
     });
     const mruStatusText = h(
       'span',
@@ -1755,7 +1750,7 @@ export async function renderRadiosTab(ctx, opts = {}) {
           enabled: nextVal,
           mru: nextVal,
         });
-        ctx.store.toast(nextVal ? '已开启 Wi-Fi 7 MRU 前导码打孔抗干扰' : '已关闭 Wi-Fi 7 MRU 前导码打孔', 'ok');
+        ctx.store.toast(nextVal ? '已开启 MRU 前导码打孔抗干扰' : '已关闭 MRU 前导码打孔', 'ok');
         await loadAndRender();
       } catch (err) {
         mruChk.checked = !nextVal;
@@ -1772,7 +1767,7 @@ export async function renderRadiosTab(ctx, opts = {}) {
         h(
           'div',
           { class: 'row', style: { gap: '8px', flex: '1 1 180px', minWidth: 0 } },
-          h('h3', { style: { wordBreak: 'break-word' } }, 'Wi-Fi 7 MRU 前导码打孔抗干扰'),
+          h('h3', { style: { wordBreak: 'break-word' } }, 'MRU 前导码打孔抗干扰'),
           renderBadge(mruState.badgeTone, mruState.badgeText)
         ),
         h(
@@ -1821,7 +1816,7 @@ export async function renderRadiosTab(ctx, opts = {}) {
           'div',
           { style: { fontSize: '13px', color: 'var(--muted)', flex: '1 1 240px', minWidth: 0 } },
           mloOn
-            ? '当前已开启 Wi-Fi 7 MLO 双频合一模式：名称密码与双频射频已在下方统一管理（防误关单频导致断链）。'
+            ? '当前已开启 MLO 双频合一模式：名称密码与双频射频已在下方统一管理（防误关单频导致断链）。'
             : '当前为独立分频模式：可分别为 2.4 GHz 与 5 GHz 配置独立名称密码与射频参数（修改射频会短暂重连 3–8 秒）。'
         ),
         h(

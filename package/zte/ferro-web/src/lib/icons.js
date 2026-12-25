@@ -139,7 +139,7 @@ export function renderGatewayHeroSvg({ ponUp, wifi7Active, ports, model } = {}) 
   l('M101 21h11l-11 10h11M116 21h10m-5 0v10M140 21h-10v10h10m-10-5h8', '#37b', 2.5);
   label(120, 41, model || 'FerroOS');
   r(20, 61, 43, 26, 7, '#346 #123');
-  for (const [x, t, active, f] of [[31, 'PON', ponUp, G], [51, 'Wi-Fi 7', wifi7Active, A]]) {
+  for (const [x, t, active, f] of [[31, 'PON', ponUp, G], [51, 'Wi-Fi 6', wifi7Active, A]]) {
     if (on(active)) c(x, 70, 9, paint(`${f} ${f}0`, true));
     c(x, 70, 2.6, on(active) ? f : '#456');
     c(x, 69.5, 1, W, on(active) ? 0.9 : 0.2);

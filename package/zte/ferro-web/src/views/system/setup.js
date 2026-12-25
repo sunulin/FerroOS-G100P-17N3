@@ -15,7 +15,7 @@ const PILL_ST = 'height:auto;min-height:32px;padding:5px 12px;max-width:100%;whi
 
 const STEPS = [
   [1, '宽带与签约带宽', '光口/带宽'],
-  [2, 'Wi-Fi 7 满速配置', '160MHz/MLO'],
+  [2, 'Wi-Fi 6 满速配置', '160MHz/HE160'],
   [3, '加速场景与 DNS', '硬解/解析'],
   [4, '清单对比与应用', '一键验收'],
 ];
@@ -328,7 +328,7 @@ export async function renderSetupWizardView(ctx) {
 
     return card(2, dv('stack',
       swRow('开启 5GHz 160MHz 满血频宽 + 国家码 CN 满发射功率', `5G:${c.wifi_5g_htmode || NA} · ${c.wifi_country || NA}`, chk('wifi_optimize', true)),
-      swRow('开启 Wi-Fi 7 MLO 双频聚合', c.wifi_mlo_supported === false ? (c.wifi_mlo_reason || '当前配置暂不支持 MLO（请先关闭 802.11r 快速漫游）') : '2.4GHz + 5GHz 双链路聚合', chk('wifi_mlo', false, dis || c.wifi_mlo_supported === false), dis || c.wifi_mlo_supported === false),
+      swRow('开启 MLO 双频聚合', c.wifi_mlo_supported === false ? (c.wifi_mlo_reason || '当前配置暂不支持 MLO（请先关闭 802.11r 快速漫游）') : '2.4GHz + 5GHz 双链路聚合', chk('wifi_mlo', false, dis || c.wifi_mlo_supported === false), dis || c.wifi_mlo_supported === false),
       h('div', { class: 'stack', style: `${BOX};gap:10px` },
         dv('spread', h('strong', null, '修改主 Wi-Fi（可选）'), B('info', '留空保持现状，不让家中设备重新连网')),
         dv('form-grid',

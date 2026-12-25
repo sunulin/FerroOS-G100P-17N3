@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+/*
+ * G100P-N3 464 MiB RAM transit / recovery initramfs.
+ *
+ * Same device tree as the final 464 MiB kernel+ubi profile, but the ubi
+ * partition no longer advertises linux,ubi, so a RAM boot does not
+ * auto-attach the not-yet-written 464 MiB UBI region.  The kernel and ubi
+ * partitions remain writeable: after the RAM boot is verified, the G100
+ * layout-aware sysupgrade path writes UBI first and the kernel last.
+ *
+ * The first boot is armed by a self-disarming U-Boot env (bootcmd reset to
+ * zxboot and saved before loading this image from plugin_data).  The stock
+ * kernel1/rootfs1 therefore remain untouched while RAM boot is validated.
+ */
+#include "zx279133-zte-g100p-n3.dts"
+
+&g100s_ubi_part {
+	/delete-property/ compatible;
+};

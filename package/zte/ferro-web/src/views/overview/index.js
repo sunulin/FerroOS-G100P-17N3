@@ -618,7 +618,7 @@ function openNodeModal(ctx, kind, ov) {
     ...kvRow('双核处理器', `CPU0 ${m.c0}% (${m.mhz0}MHz) · CPU1 ${m.c1}% (${m.mhz1}MHz)`, true),
     ...kvRow('可用内存', m.mAv ? `${mb(m.mAv)} MB / ${mb(m.mTot)} MB` : '--', true),
     ...kvRow('硬件加速状态', m.hwF > 0 ? `DDR 硬件流 ${m.ddrF} 流 · 片上 ZCAM ${m.zcU}/${m.zcC}` : m.hwR.text, true),
-    ...kvRow('Wi-Fi 7 MLO', wifi7.active ? `双频并发 (${wifi7.ssid || '已开启'})` : '单频 / 未启用'),
+    ...kvRow('Wi-Fi 6 双频', wifi7.active ? `双频并发 (${wifi7.ssid || '已开启'})` : '单频 / 未启用'),
     ...kvRow('NAT 模式', m.off.fullcone_active ? 'FullCone 硬件转发' : '标准 NAT')
   ), modalFooter(ctx, ['traffic/qos', '前往流控与加速 →', true], ['lab/blackbox', '硬件诊断 →', false]));
 }
@@ -871,7 +871,7 @@ function openClientQuickModal(ctx, client, onUpdated) {
       h(
         'dl',
         { class: 'kv-list' },
-        ...kvRow('接入方式', client.wifi_standard || (client.mld_sta || client.access === 'MLO' ? 'Wi-Fi 7 MLO' : isWifi ? '无线 Wi-Fi' : '有线网口')),
+        ...kvRow('接入方式', client.wifi_standard || (client.mld_sta || client.access === 'MLO' ? 'MLO 双频' : isWifi ? '无线 Wi-Fi' : '有线网口')),
         ...kvRow('信号强度', client.signal_dbm != null ? `${client.signal_dbm} dBm${client.snr != null ? ` (信噪比 ${client.snr})` : ''}` : isWifi ? '已关联' : '有线直连', true),
         ...kvRow('协商速率', linkTxt, true),
         ...kvRow('活跃连接 / 硬件加速', `${client.active_conns ?? 0} 条 · 硬解 ${client.hw_offload_conns ?? 0} 条`, true),
@@ -997,7 +997,7 @@ function renderHeroTopologyCard(ctx, ov, scenarioSlotEl) {
         : isPhysWan
           ? renderBadge('ok', `${wanLabel} · 已连接`)
           : renderBadge('warn', pon.state || '等待光路注册'),
-      wifi7.active ? renderBadge('ok', 'Wi-Fi 7 MLO') : null,
+      wifi7.active ? renderBadge('ok', 'MLO 双频') : null,
       scenarioSlotEl || null
     )),
     // Full-width Dynamic Optical Pulse 4-Node Topology (clean minimal Apple / 3.3.1 style)
@@ -1082,7 +1082,7 @@ function renderHeroTopologyCard(ctx, ov, scenarioSlotEl) {
                 'span',
                 { class: 'topo-v', style: { display: 'block' } },
                 wifi7.active
-                  ? `Wi-Fi 7 MLO${wifi7.ssid ? ` · ${wifi7.ssid}` : ''}`
+                  ? `Wi-Fi 6 双频${wifi7.ssid ? ` · ${wifi7.ssid}` : ''}`
                   : wifi.ap5_up || wifi.ap24_up
                     ? '无线双频就绪'
                     : '无线终端接入'
@@ -1411,7 +1411,7 @@ function renderClientsListBody(ctx, clients, onRefreshClients) {
           const std = String(c.wifi_standard || '');
           const isMlo = Boolean(c.mld_sta || c.access === 'MLO' || std.includes('MLO'));
           if (isMlo || std.includes('Wi-Fi 7')) {
-            return renderBadge('info', std || 'Wi-Fi 7 MLO');
+            return renderBadge('info', std || 'MLO 双频');
           }
           if (std) {
             return renderBadge('ok', std);
@@ -1607,7 +1607,7 @@ function renderResourcesSub(ctx, ov) {
     bento('DDR 硬件流', renderBadge(m.hwF > 0 ? 'ok' : 'warn', m.hwF > 0 ? `${m.hwR.pct ?? 0}%` : '未命中'), [h('div', { class: `res-bento-val mono${m.hwF > 0 ? '' : ' is-warn'}` }, m.hwF > 0 ? `${m.ddrF} 流` : m.hwR.text), renderProgressBar(m.hwF > 0 ? m.hwR.pct ?? 0 : 0, m.hwF > 0 ? 'green' : 'amber')], `活跃连接 ${m.hwTot} 条`, 1),
     bento('片上 ZCAM 槽位', renderBadge('info', `${zcPct}%`), [h('div', { class: 'res-bento-val mono' }, `${m.zcU}`, h('small', null, `/ ${m.zcC}`)), renderProgressBar(zcPct, 'blue')], '片上高速流表槽位', 0),
     bento('NAT 与拥塞控制', null, [h('div', { class: 'row' }, renderBadge(m.off.fullcone_active ? 'ok' : 'muted', m.off.fullcone_active ? 'FullCone 已开启' : '标准 NAT'), renderBadge('info', (m.off.tcp_cc || 'bbr').toUpperCase()))], '硬件转发与拥塞算法', 0),
-    bento('无线双频射频', navLink('wireless/radios', '射频设置 →'), [h('div', { class: 'row' }, ...(bands.length ? bands.map((b, i) => renderBadge('info', `${i === 0 ? '2.4G' : '5G'} CH${b.channel || '--'} · ${b.width_mhz || '--'}MHz`)) : [renderBadge('muted', '射频信息未采集')]))], ov?.wifi7_live?.mlo?.active ? 'Wi-Fi 7 MLO 双频并发中' : '2.4G / 5G 无线射频', 0)
+    bento('无线双频射频', navLink('wireless/radios', '射频设置 →'), [h('div', { class: 'row' }, ...(bands.length ? bands.map((b, i) => renderBadge('info', `${i === 0 ? '2.4G' : '5G'} CH${b.channel || '--'} · ${b.width_mhz || '--'}MHz`)) : [renderBadge('muted', '射频信息未采集')]))], ov?.wifi7_live?.mlo?.active ? 'Wi-Fi 6 双频并发中' : '2.4G / 5G 无线射频', 0)
   ));
 
   return h('div', { class: 'stack' }, kpis, h('div', { class: 'grid-2 res-mid' }, cpuCard, memCard), engCard);

@@ -234,6 +234,134 @@ function openOltSafetyModal(ctx, { initialAction, running, laser, txDbm, rxDbm, 
   );
 }
 
+function openFttrConfirmModal(ctx, title, summary, detail, okLabel, danger, onOk) {
+  const okBtn = h('button', { type: 'button', class: `btn ${danger ? 'btn-danger' : 'btn-primary'}` }, okLabel);
+  okBtn.addEventListener('click', async () => {
+    okBtn.disabled = true;
+    okBtn.textContent = '执行中…';
+    try {
+      await onOk();
+      ctx.store.closeModal();
+    } catch (err) {
+      ctx.store.toast(`操作失败：${err?.message || err}`, 'danger');
+      okBtn.disabled = false;
+      okBtn.textContent = okLabel;
+    }
+  });
+  const body = h(
+    'div',
+    { class: 'stack', style: { gap: '12px' } },
+    renderAlert(danger ? 'danger' : 'info', summary, detail)
+  );
+  ctx.store.openModal(
+    title,
+    body,
+    h(
+      'div',
+      { class: 'row' },
+      h('button', { type: 'button', class: 'btn', onClick: () => ctx.store.closeModal() }, '取消'),
+      okBtn
+    )
+  );
+}
+
+async function postFttrOnuAction(ctx, payload, okToast, onDone) {
+  const res = await ctx.api.post('/api/wireless/fttr/laser', payload);
+  ctx.store.toast(res?.message ? `${okToast}：${res.message}` : okToast, 'ok');
+  if (onDone) await onDone();
+  return res;
+}
+
+function openOnuEditModal(ctx, onu, isReplay, onDone) {
+  const snRaw = onu?.['序列号'] || onu?.sn || '';
+  const sn = String(snRaw).toUpperCase();
+  const editing = Boolean(sn);
+  const snInput = h('input', {
+    type: 'text',
+    class: 'input',
+    maxlength: '16',
+    placeholder: '例如：ZTEGD6C6C205',
+    value: sn,
+    disabled: editing,
+  });
+  const aliasInput = h('input', {
+    type: 'text',
+    class: 'input',
+    maxlength: '32',
+    placeholder: '例如：客厅从光猫',
+    value: onu?.alias && onu.alias !== sn ? onu.alias : '',
+  });
+  const wlChk = h('input', { type: 'checkbox', checked: onu?.whitelisted !== false });
+  const saveBtn = h('button', { type: 'button', class: 'btn btn-primary', disabled: isReplay }, '保存登记');
+
+  saveBtn.addEventListener('click', async () => {
+    const snVal = String(editing ? sn : snInput.value || '').trim().toUpperCase();
+    if (!snVal) {
+      ctx.store.toast('请输入从光猫序列号 (SN)', 'danger');
+      return;
+    }
+    saveBtn.disabled = true;
+    saveBtn.textContent = '保存中…';
+    try {
+      await ctx.api.post('/api/wireless/fttr/laser', {
+        action: 'save_onu',
+        sn: snVal,
+        alias: aliasInput.value || '',
+        whitelisted: Boolean(wlChk.checked),
+      });
+      ctx.store.closeModal();
+      ctx.store.toast(`已保存从光猫登记：${aliasInput.value || snVal}`, 'ok');
+      if (onDone) await onDone();
+    } catch (err) {
+      ctx.store.toast(`保存失败：${err?.message || err}`, 'danger');
+      saveBtn.disabled = isReplay;
+      saveBtn.textContent = '保存登记';
+    }
+  });
+
+  const body = h(
+    'div',
+    { class: 'stack', style: { gap: '12px' } },
+    h(
+      'div',
+      { class: 'field' },
+      h('label', null, '从光猫序列号 (SN)'),
+      snInput
+    ),
+    h(
+      'div',
+      { class: 'field' },
+      h('label', null, '别名（最多 32 字符）'),
+      aliasInput
+    ),
+    h(
+      'div',
+      { class: 'switch-row' },
+      h(
+        'div',
+        { style: { minWidth: 0, flex: '1' } },
+        h('div', { style: { fontWeight: 600 } }, '加入白名单（仅允许登记/授权从光猫接入）'),
+        h('div', { style: { fontSize: '12px', color: 'var(--muted)' } }, '关闭后该从光猫仍保留登记，但不作为白名单授权来源')
+      ),
+      wlChk
+    ),
+    editing
+      ? renderAlert('info', '修改登记信息', '保存后将写入 UCI 并热重载 FTTR 守护进程，新别名会立即显示在从光猫列表中。')
+      : renderAlert('info', '登记新的从光猫', '登记后 FTTR 守护进程会为分配的 ONU 编号应用该别名与白名单设置。')
+  );
+
+  ctx.store.openModal(
+    editing ? `编辑从光猫登记 · ${sn}` : '登记从光猫',
+    body,
+    h(
+      'div',
+      { class: 'row' },
+      h('button', { type: 'button', class: 'btn', onClick: () => ctx.store.closeModal() }, '取消'),
+      saveBtn
+    )
+  );
+}
+
 export async function renderFttrTab(ctx) {
   const wrap = h('div', { class: 'stack' });
   const host = h('div', { class: 'stack' });
@@ -494,10 +622,20 @@ export async function renderFttrTab(ctx) {
       h('h3', null, `从光猫登记表 (${totalCnt})`),
       h(
         'div',
-        { class: 'row', style: { gap: '6px' } },
+        { class: 'row', style: { gap: '6px', flexWrap: 'wrap' } },
         renderBadge(onlineCnt > 0 ? 'ok' : 'muted', `在线 ${onlineCnt}`),
         renderBadge('info', `已桥接 ${bridgedCnt}`),
-        alarmCnt > 0 ? renderBadge('warn', `告警 ${alarmCnt}`) : null
+        alarmCnt > 0 ? renderBadge('warn', `告警 ${alarmCnt}`) : null,
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'btn btn-sm',
+            disabled: isReplay,
+            onClick: () => openOnuEditModal(ctx, null, isReplay, loadAndRender),
+          },
+          '+ 登记从光猫'
+        )
       )
     );
 
@@ -597,6 +735,131 @@ export async function renderFttrTab(ctx) {
               }
               const vlan = r['隔离VLAN'] != null ? `VLAN ${r['隔离VLAN']}` : '';
               return [alloc, gem, uni, vlan].filter(Boolean).join(' · ') || '--';
+            },
+          },
+          {
+            key: '操作',
+            label: '操作',
+            render: (r) => {
+              const sn = String(r['序列号'] || r.sn || '');
+              const rawId = r.onu_id ?? r['编号'];
+              const onuId =
+                Number.isFinite(Number(rawId)) && Number(rawId) >= 0 ? Number(rawId) : -1;
+              const blocked = Boolean(r.blocked);
+              const label = r.alias && r.alias !== sn ? r.alias : sn || '从光猫';
+              const guardId = () => {
+                if (onuId < 0) {
+                  ctx.store.toast('该从光猫当前未上线，缺少有效 ONU 编号', 'warn');
+                  return false;
+                }
+                return true;
+              };
+              return h(
+                'div',
+                { class: 'row', style: { gap: '6px', flexWrap: 'wrap' } },
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    class: 'btn btn-sm',
+                    disabled: isReplay,
+                    onClick: () => openOnuEditModal(ctx, r, isReplay, loadAndRender),
+                  },
+                  '编辑'
+                ),
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    class: 'btn btn-sm',
+                    disabled: isReplay,
+                    onClick: () => {
+                      if (!guardId()) return;
+                      openFttrConfirmModal(
+                        ctx,
+                        '确认重启从光猫',
+                        `重启从光猫 ${label}`,
+                        '重启后该从光猫将短暂断链，约 40–120 秒后自动重新注册上线。',
+                        '确认重启',
+                        false,
+                        async () => {
+                          await postFttrOnuAction(
+                            ctx,
+                            { action: 'reboot_onu', onu_id: onuId },
+                            '已下发从光猫重启指令',
+                            loadAndRender
+                          );
+                        }
+                      );
+                    },
+                  },
+                  '重启'
+                ),
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    class: `btn btn-sm ${blocked ? '' : 'btn-danger'}`.trim(),
+                    disabled: isReplay,
+                    onClick: () => {
+                      if (!guardId()) return;
+                      const cmd = blocked ? 'unisolate_onu' : 'isolate_onu';
+                      if (blocked) {
+                        postFttrOnuAction(
+                          ctx,
+                          { action: cmd, onu_id: onuId },
+                          '已解除从光猫隔离',
+                          loadAndRender
+                        ).catch((err) => ctx.store.toast(`操作失败：${err?.message || err}`, 'danger'));
+                      } else {
+                        openFttrConfirmModal(
+                          ctx,
+                          '确认隔离从光猫',
+                          `隔离从光猫 ${label}`,
+                          '隔离后该从光猫将被阻断业务转发（PON 口隔离），须手动解除隔离或重启光猫才能恢复。',
+                          '确认隔离',
+                          true,
+                          async () => {
+                            await postFttrOnuAction(
+                              ctx,
+                              { action: cmd, onu_id: onuId },
+                              '已隔离从光猫',
+                              loadAndRender
+                            );
+                          }
+                        );
+                      }
+                    },
+                  },
+                  blocked ? '解除隔离' : '隔离'
+                ),
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    class: 'btn btn-sm btn-danger',
+                    disabled: isReplay || !sn,
+                    onClick: () =>
+                      openFttrConfirmModal(
+                        ctx,
+                        '确认删除从光猫登记',
+                        `删除从光猫登记 ${label}`,
+                        '将从 UCI 中删除该从光猫的别名/白名单登记并热重载 FTTR 守护进程；若其仍在线会被重新发现。',
+                        '确认删除',
+                        true,
+                        async () => {
+                          await postFttrOnuAction(
+                            ctx,
+                            { action: 'delete_onu', sn },
+                            '已删除从光猫登记',
+                            loadAndRender
+                          );
+                        }
+                      ),
+                  },
+                  '删除登记'
+                )
+              );
             },
           },
         ],

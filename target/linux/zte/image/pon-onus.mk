@@ -224,3 +224,36 @@ define Device/zte_g100p-17n6-migrate
   SUPPORTED_DEVICES += zte,g100p-17n6
 endef
 TARGET_DEVICES += zte_g100p-17n6-migrate
+
+# ---------------------------------------------------------------------------
+# ZTE ZXEN G100P-N3 - Wi-Fi 6 AX3000 (MediaTek MT7916, 14c3:7906/790a),
+# ZX279133, 512 MiB RAM, 512 MiB SPI-NAND.  464 MiB single-system layout:
+# 16 MiB FIT kernel @ 0x1c00000 + 464 MiB shared UBI @ 0x2c00000.
+# ---------------------------------------------------------------------------
+define Device/zte_g100p-n3
+  $(Device/zte-xgpon-onu-nand-ubi)
+  DEVICE_VENDOR := ZTE
+  DEVICE_MODEL := ZXEN G100P-N3
+  DEVICE_VARIANT := 512M NAND
+  DEVICE_DTS := zx279133-zte-g100p-n3
+  DEVICE_COMPAT_VERSION := 2.0
+  DEVICE_COMPAT_MESSAGE := 464 MiB single-system UBI layout (mtd7 16 MiB kernel + mtd8 464 MiB ubi)
+  KERNEL_SIZE := 15360k
+  DEVICE_PACKAGES += kmod-zte-zx279201 zte-miniolt kmod-mt7915e kmod-mt7916-firmware zte-wlan-caldata wpad-openssl iw iwinfo uboot-envtools zte-roam-runtime $(G100_BUILTIN_PACKAGES)
+  IMAGES := sysupgrade.bin
+  SUPPORTED_DEVICES += zte,g100p-n3 zte,zxen-g100p-n3
+endef
+TARGET_DEVICES += zte_g100p-n3
+
+define Device/zte_g100p-n3-migrate
+  $(Device/zte-xgpon-onu-nand-ubi)
+  DEVICE_VENDOR := ZTE
+  DEVICE_MODEL := ZXEN G100P-N3 (464M RAM Transit & Recovery Initramfs)
+  DEVICE_DTS := zx279133-zte-g100p-n3-migrate
+  DEVICE_COMPAT_VERSION := 2.0
+  KERNEL_SIZE := 15360k
+  DEVICE_PACKAGES := $(G100_TRANSIT_PACKAGES)
+  IMAGES :=
+  SUPPORTED_DEVICES += zte,g100p-n3 zte,zxen-g100p-n3
+endef
+TARGET_DEVICES += zte_g100p-n3-migrate

@@ -59,12 +59,12 @@ is_port_led_entry() {
 	local dev="$3"
 
 	case "$sysfs" in
-	*:lan[1-4]|*:wan) return 0 ;;
+	*:lan[1-5]|*:wan) return 0 ;;
 	esac
 
 	if [ "$trigger" = "netdev" ]; then
 		case "$dev" in
-		lan[1-4]) return 0 ;;
+		lan[1-5]) return 0 ;;
 		esac
 	fi
 
@@ -173,7 +173,7 @@ fi
 
 # 2. Discover any live *:lan1..4 LEDs probed after preinit (e.g. modular LED
 #    drivers loaded by kmodloader) that are not yet bound in /etc/config/system.
-for idx in 1 2 3 4; do
+for idx in 1 2 3 4 5; do
 	port="lan$idx"
 	for cand in /sys/class/leds/*:"$port"; do
 		[ -e "$cand" ] || continue
@@ -187,6 +187,28 @@ for idx in 1 2 3 4; do
 		break
 	done
 done
+
+# 3. G100P-N3: the PCA9535 LAN lamps must run in solid "link" mode only.
+#    With "link tx rx" the kernel trigger's oneshot blink restores the ON base
+#    state on the first packet, so the lamp stays lit after the cable is
+#    unplugged, and it also polls the I2C expander every 100 ms.
+if [ "$(board_name)" = "zte,g100p-n3" ]; then
+	config_load system
+	enforce_lan_link_mode() {
+		local cfg="$1" sysfs mode
+		config_get sysfs "$cfg" sysfs
+		config_get mode "$cfg" mode
+		case "$sysfs" in
+		green:lan[1-5])
+			if [ "$mode" != "link" ]; then
+				uci -q set "system.$cfg.mode=link"
+				CHANGED=1
+			fi
+			;;
+		esac
+	}
+	config_foreach enforce_lan_link_mode led
+fi
 
 [ "$CHANGED" = "1" ] && uci -q commit system
 

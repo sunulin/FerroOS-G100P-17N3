@@ -86,7 +86,7 @@ function isSlotExhaustedError(err) {
 function formatAccessLabel(c) {
   if (!isWifiClient(c)) return '有线网口';
   if (c.wifi_standard) return c.wifi_standard;
-  return isMloClient(c) ? 'Wi-Fi 7 MLO' : 'Wi-Fi';
+  return isMloClient(c) ? 'MLO 双频' : 'Wi-Fi';
 }
 
 function formatPhyRate(c) {
@@ -1419,7 +1419,7 @@ export async function renderView(ctx, subRoute) {
         blockedCnt > 0 ? `共发现 ${all.length} 台 · 已断网 ${blockedCnt} 台` : `共发现 ${all.length} 台设备`,
         'ok'
       ),
-      renderStatTile('无线接入', String(wifiCnt), mloCnt > 0 ? `含 Wi-Fi 7 MLO ${mloCnt} 台` : 'Wi-Fi 7 / Wi-Fi 6', 'info'),
+      renderStatTile('无线接入', String(wifiCnt), mloCnt > 0 ? `含 MLO 客户端 ${mloCnt} 台` : 'Wi-Fi 6（2.4G / 5G）', 'info'),
       renderStatTile('有线接入', String(wiredCnt), '2.5G / 千兆网口', 'neutral'),
       renderStatTile('硬件限速槽位', `${limitedCnt}/${maxSlots}`, slotSub, limitedCnt >= 28 ? 'warn' : 'neutral')
     );

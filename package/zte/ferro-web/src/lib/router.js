@@ -74,7 +74,7 @@ export const NAV_DOMAINS = [
     group: 'net',
     defaultSub: 'radios',
     routes: [
-      { id: 'wifi7', route: 'wireless/wifi7', title: 'Wi-Fi 7 与射频' },
+      { id: 'wifi7', route: 'wireless/wifi7', title: '无线与射频' },
       { id: 'fttr', route: 'wireless/fttr', title: 'FTTR 从光猫' },
       { id: 'roam', route: 'wireless/roam', title: 'Mesh 与漫游' },
       { id: 'spectrum', route: 'wireless/spectrum', title: '信道分析' },

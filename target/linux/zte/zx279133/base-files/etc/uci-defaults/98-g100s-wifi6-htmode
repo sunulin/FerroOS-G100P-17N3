@@ -1,0 +1,61 @@
+#!/bin/sh
+#
+# Wi-Fi 6 boards (e.g. G100P-N3 / MT7916) must never keep an EHT* htmode in
+# /etc/config/wireless.  The hostapd in this image has no 802.11be support, so
+# an EHT radio fails with:
+#   Line 62: unknown configuration item 'ieee80211be'
+#   Line 63: unknown configuration item 'eht_oper_chwidth'
+#   Line 64: unknown configuration item 'eht_oper_centr_freq_seg0_idx'
+#   3 errors found in configuration file '<inline>'
+#   hostapd.add_iface failed for phy phy1 ifname=phy1-ap0
+# which leaves the whole 5 GHz radio down (web UI shows it as "cannot enable").
+#
+# Downgrade EHT20/40/80/160 -> HE20/40/80/160 unless the driver really
+# advertises EHT modes for that band in /etc/board.json.
+#
+
+[ -r /etc/config/wireless ] || exit 0
+[ -r /etc/board.json ] || exit 0
+command -v jsonfilter >/dev/null 2>&1 || exit 0
+
+changed=0
+
+band_modes() {
+	case "$1" in
+		5g|5G) jsonfilter -i /etc/board.json -e '@.wlan.*.info.bands["5G"].modes[*]' 2>/dev/null ;;
+		2g|2G) jsonfilter -i /etc/board.json -e '@.wlan.*.info.bands["2G"].modes[*]' 2>/dev/null ;;
+		6g|6G) echo EHT320; echo EHT160 ;;
+		*) : ;;
+	esac
+}
+
+for dev in $(uci -q show wireless 2>/dev/null | sed -n 's/^wireless\.\([^.=]*\)=wifi-device$/\1/p'); do
+	band="$(uci -q get "wireless.${dev}.band")"
+	[ -n "$band" ] || continue
+	htmode="$(uci -q get "wireless.${dev}.htmode")"
+	case "$htmode" in
+		EHT*) ;;
+		*) continue ;;
+	esac
+	if band_modes "$band" | grep -q '^EHT'; then
+		continue
+	fi
+	case "$htmode" in
+		EHT320) new=HE160 ;;
+		EHT160) new=HE160 ;;
+		EHT80)  new=HE80 ;;
+		EHT40)  new=HE40 ;;
+		EHT20)  new=HE20 ;;
+		*) continue ;;
+	esac
+	if uci -q set "wireless.${dev}.htmode=${new}"; then
+		echo "98-g100s-wifi6-htmode: wireless.${dev}.htmode ${htmode} -> ${new} (band ${band}, no EHT support)"
+		changed=1
+	fi
+done
+
+if [ "$changed" = "1" ]; then
+	uci -q commit wireless
+fi
+
+exit 0

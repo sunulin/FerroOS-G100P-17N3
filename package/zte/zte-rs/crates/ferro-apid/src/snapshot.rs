@@ -95,6 +95,10 @@ impl BoardCapabilities {
                     base = Self::g100p_17n6();
                     break;
                 }
+                "zte,g100p-n3" | "zte,zxen-g100p-n3" => {
+                    base = Self::g100p_n3();
+                    break;
+                }
                 _ => {}
             }
         }
@@ -244,6 +248,33 @@ impl BoardCapabilities {
             fttr_vlan_aware_tx: false,
             fttr_live_onu_verified: false,
             fttr_matrix: FttrCapabilityMatrix::for_board(FttrBoardId::G100p17n6),
+            olt_ownership: None,
+            nand_read_only_guard: false,
+        }
+    }
+
+    pub fn g100p_n3() -> Self {
+        Self {
+            board_id: "g100p-n3".to_string(),
+            compatible: "zte,g100p-n3".to_string(),
+            model: "ZTE ZXEN G100P-N3".to_string(),
+            board_vid: Some(2),
+            compat_version: "2.0".to_string(),
+            flash_topology: FlashTopology::SingleUbiNoRescue,
+            supports_automatic_slot_rollback: false,
+            board_maturity: SupportLevel::Experimental,
+            non_cma_ram_mib: 389.44,
+            tcf_pool_mib: 0,
+            cpu_opp_max_mhz: 1200,
+            hw_rate_slots_max: MAX_HW_RATE_SLOTS,
+            slot_33_policy: "reject_default",
+            usb_wan_d22: SupportLevel::Unsupported,
+            usb_wan_d22_status: UsbWanOffload::UnsupportedSmac0InUse.as_str().to_string(),
+            usb_wan_d22_reason: "smac0_occupied_by_lan5".to_string(),
+            fttr_uni56: SupportLevel::Experimental,
+            fttr_vlan_aware_tx: false,
+            fttr_live_onu_verified: false,
+            fttr_matrix: FttrCapabilityMatrix::for_board(FttrBoardId::G100pN3),
             olt_ownership: None,
             nand_read_only_guard: false,
         }
