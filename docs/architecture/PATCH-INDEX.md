@@ -31,7 +31,7 @@ flowchart TD
 | `target/linux/zte/files/arch/arm64/boot/dts/zte/zx279132.dtsi` | ZX279132 公共 SoC 节点（含非一致 USB2/USB3 对齐）。 |
 | `target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-xgpon-onu.dtsi` | 10G XG-PON 光猫公共节点与 USB3 默认使能。 |
 | `target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-g100s-17n3.dts` | `G100S-17N3`（512 MiB SPI-NAND，464 MiB 单系统 UBI）主设备树：32 MiB `woe_ddr` + 18 MiB `woe_tcf`、固定轨纯时钟 `500..1200 MHz` CPUFreq（删除 `cpu-supply`、禁用 `opp-1300`/`opp-1400`/`cpu_regulator`/`pwm` 以保护 `i2c1`）、PCA9535 LED、MT7993 PCIe0 x2。 |
-| `target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-g100p-17n3-256m.dts` | `G100P-17N3`（256 MiB SPI-NAND）设备树，复用 `g100s-17n3.dts`（宏 `G100_FLASH_256M`）并定义 256M 专属闪存分区。 |
+| `target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-g100p-n3-256m.dts` | `G100P-N3`（256 MiB SPI-NAND）设备树，复用 `g100s-17n3.dts`（宏 `G100_FLASH_256M`）并定义 256M 专属闪存分区。 |
 | `target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-g100{s,p}-17n3*-migrate.dts` | 迁移过渡态 initramfs（transit）专用设备树。 |
 | `target/linux/zte/image/pon-onus.mk` | 光猫机型 profile 与预装包清单（G100S/G100P 对称配置）。 |
 | `target/linux/zte/zx279133/base-files/etc/uci-defaults/95-g100s-17n3-defaults` | 首启默认策略（含 `schedutil` `688128..1200000` kHz 实机烤机安全基线、网口/无线初始化）。 |
@@ -137,7 +137,7 @@ flowchart TD
 
 | 目录 / 工具 | 说明 |
 | :--- | :--- |
-| `tools/g100s-17n3/prepare-dual-profile.sh`、`prepare-cpufreq.sh`、`prepare-luci-wireless.sh` | 准备 `G100S-17N3`（464M）与 `G100P-17N3`（256M）双机型配置、CPUFreq init 脚本（`500–1200 MHz` + `minfreq`/`maxfreq`）及无线 MLO 安全单射频编辑补丁。 |
+| `tools/g100s-17n3/prepare-dual-profile.sh`、`prepare-cpufreq.sh`、`prepare-luci-wireless.sh` | 准备 `G100S-17N3`（464M）与 `G100P-N3`（256M）双机型配置、CPUFreq init 脚本（`500–1200 MHz` + `minfreq`/`maxfreq`）及无线 MLO 安全单射频编辑补丁。 |
 | `tools/g100s-17n3/g100s-migrate-464m.sh`、`g100p-migrate-256m.sh`、`mtd_{erase,write}_strict.c` | 原厂分区到单系统 UBI 的严格坏块感知迁移工具。 |
 | `tools/g100s-17n3/stage-dual-release.sh`、`verify-dual-images.py` | 双机型镜像归档、签名校验、SquashFS 权限审计、FIT DTB 节点审计与离线 `migrate --check` 门禁。 |
 | `tests/release/` | 发布流水线、CPUFreq 策略、LAN 默认值与无线 LuCI 补丁单测。 |

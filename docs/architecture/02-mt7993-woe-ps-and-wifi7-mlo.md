@@ -126,5 +126,5 @@ flowchart LR
 
 ## 5. 架构边界与后续演进
 
-- **256 MiB 变体（`G100P-17N3`）差异**：通过 `zx279133-zte-g100s-17n3.dts` 中的 `#ifndef G100_FLASH_256M` 条件编译隔离，`512 MiB` 变体保留 `woe_ddr_reserved`（32 MiB）+ `woe_tcf_reserved`（18 MiB、`zte,g100s-tcf`）；`256 MiB` 变体保留 `woe_ddr_reserved`（32 MiB）以兼顾有限内存与兼容性，同时共享 `mac80211`/`mt76` 全套 PS/MLO 软件保护逻辑。
+- **256 MiB 变体（`G100P-N3`）差异**：通过 `zx279133-zte-g100s-17n3.dts` 中的 `#ifndef G100_FLASH_256M` 条件编译隔离，`512 MiB` 变体保留 `woe_ddr_reserved`（32 MiB）+ `woe_tcf_reserved`（18 MiB、`zte,g100s-tcf`）；`256 MiB` 变体保留 `woe_ddr_reserved`（32 MiB）以兼顾有限内存与兼容性，同时共享 `mac80211`/`mt76` 全套 PS/MLO 软件保护逻辑。
 - **上游 `mt76/tx.c` 变更审慎策略**：对于涉及共享 `mt76/tx.c` 调度热路径的上游补丁（例如高风险的 `mt76_txq_schedule` 改动），均采取隔离延后验证策略，确保已实机验证通过的 `219..232` WOE PS/MLO 零丢包、零乱序基线不被意外回归破坏。

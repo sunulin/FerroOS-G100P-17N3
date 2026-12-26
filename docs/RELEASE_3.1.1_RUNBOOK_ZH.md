@@ -68,7 +68,7 @@ for option in SIGNED_PACKAGES SIGNATURE_CHECK USE_APK TARGET_MULTI_PROFILE \
   PACKAGE_kmod-zte-zx279201 PACKAGE_kmod-npu-tun PACKAGE_kmod-mt7996e PACKAGE_wpad-openssl \
   PACKAGE_usteer PACKAGE_zte-miniolt PACKAGE_luci-app-zte-roam \
   TARGET_DEVICE_zte_zx279133_DEVICE_zte_g100s-17n3 \
-  TARGET_DEVICE_zte_zx279133_DEVICE_zte_g100p-17n3-256m \
+  TARGET_DEVICE_zte_zx279133_DEVICE_zte_g100p-n3-256m \
   TARGET_DEVICE_zte_zx279133_DEVICE_zte_g100p-17n6; do
   grep -Fxq "CONFIG_$option=y" .config || { echo "MISSING CONFIG_$option"; exit 1; }
 done

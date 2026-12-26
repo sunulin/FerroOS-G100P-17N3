@@ -1,10 +1,10 @@
 # 把中兴 FTTR 旗舰光猫变成真正的全开源 iStoreOS Wi-Fi 7 主路由：ZX279133 / MT7993 / ZX279201 五大芯片级工程突破全公开
 
 > **开源仓库**：[Heroicus/ZWRT-G100S-17N3](https://github.com/Heroicus/ZWRT-G100S-17N3)（基于 `fxfall/ZWRT` 与 OpenWrt / iStoreOS 25.12，Linux 7.3.8 平台）
-> **适配机型**：中兴 ZXEN **G100S-17N3**（512 MiB 闪存 / 464 MiB UBI）与 **G100P-17N3**（256 MiB 闪存 / 213 MiB UBI）
+> **适配机型**：中兴 ZXEN **G100S-17N3**（512 MiB 闪存 / 464 MiB UBI）与 **G100P-N3**（256 MiB 闪存 / 213 MiB UBI）
 > **开源范围**：全部内核补丁、设备树、驱动修复、用户态工具、LuCI 前端、离线自动化测试集与本文配套的 6 份芯片级架构文档
 
-中兴 G100S-17N3 / G100P-17N3 这类运营商 FTTR 旗舰主光猫的硬件规格极具吸引力：四核 ARM64 **ZX279133** NPU/PON SoC + 联发科 **MT7993/MT7996** Wi-Fi 7 无线方案 + **ZX279201** 伴生芯片（2.5G 电口 + 下联 FTTR 光口）+ **UX3326S** 1490nm 下联光模块。
+中兴 G100S-17N3 / G100P-N3 这类运营商 FTTR 旗舰主光猫的硬件规格极具吸引力：四核 ARM64 **ZX279133** NPU/PON SoC + 联发科 **MT7993/MT7996** Wi-Fi 7 无线方案 + **ZX279201** 伴生芯片（2.5G 电口 + 下联 FTTR 光口）+ **UX3326S** 1490nm 下联光模块。
 
 但长期以来，「能刷进 OpenWrt」和「能作为全家主力光猫 + Wi-Fi 7 路由器 7×24 小时稳定服役」之间隔着五道硬骨头：
 
@@ -175,7 +175,7 @@ G100S-17N3 机身上的下联 FTTR 光口由 **ZX279201** 伴生芯片驱动 **U
 | 机身型号 | 闪存 / UBI | 板型标识 (`board_name`) | 兼容版本 | 迁移与刷机指南 |
 | --- | --- | --- | --- | --- |
 | **G100S-17N3**（含 512M 布局同款） | 512 / 464 MiB | `zte,g100s-17n3` | `2.0` | [INSTALL_GUIDE_ZH.md](INSTALL_GUIDE_ZH.md) |
-| **G100P-17N3**（256M 闪存版） | 256 / 213 MiB | `zte,g100p-17n3-256m` | `1.0` | [G100P_256M_PORT_ZH.md](G100P_256M_PORT_ZH.md) |
+| **G100P-N3**（256M 闪存版） | 256 / 213 MiB | `zte,g100p-n3-256m` | `1.0` | [G100P_256M_PORT_ZH.md](G100P_256M_PORT_ZH.md) |
 
 > **切记**：首次迁移前务必完整备份原厂分区（尤其是参数分区与 BOSA/无线校准分区）到电脑并核验可读性；同布局升级请使用[对应型号](../README.md#选择固件)的 `*-sysupgrade.bin`，并通过网线操作、核对 `SHA256SUMS.txt`。
 
@@ -190,7 +190,7 @@ set -euo pipefail
 tools/g100s-17n3/prepare-cpufreq.sh
 tools/g100s-17n3/prepare-luci-wireless.sh
 
-# G100S 464M 配置示例（G100P 256M 替换为 configs/g100p-17n3-256m-istoreos-25.12.defconfig）
+# G100S 464M 配置示例（G100P 256M 替换为 configs/g100p-n3-256m-istoreos-25.12.defconfig）
 cp configs/g100s-17n3-istoreos-25.12.defconfig .config
 make defconfig
 make -j"$(nproc)"
@@ -210,4 +210,4 @@ node tests/pon/pages.cjs && node tests/wifi7/ui.js && node tests/wifi7/roam_ui.j
 
 本项目站在 [fxfall/ZWRT](https://github.com/fxfall/ZWRT)、OpenWrt、iStoreOS 与 `mt76` 开源社区的肩膀上构建，特别感谢所有在 Issues 中提供抓包日志、实机反馈和补丁思路的机主与开发者。
 
-如果你正在折腾 G100S-17N3、G100P-17N3 或其他 ZX279133 / MT7993 / ZX279201 光猫，欢迎点 Star、复现构建、提交 PR，或在 [GitHub Issues](https://github.com/Heroicus/ZWRT-G100S-17N3/issues) 分享你的实机日志与测试数据！
+如果你正在折腾 G100S-17N3、G100P-N3 或其他 ZX279133 / MT7993 / ZX279201 光猫，欢迎点 Star、复现构建、提交 PR，或在 [GitHub Issues](https://github.com/Heroicus/ZWRT-G100S-17N3/issues) 分享你的实机日志与测试数据！

@@ -596,12 +596,12 @@ return baseclass.extend({
       "notes": "ZWRT 2.0.0 iStoreOS Edition",
       "min_version": "1.0.0",
       "boards": {
-        "zte,g100p-17n3-256m": {
-          "filename": "istoreos-zte-zx279133-zte_g100p-17n3-256m-squashfs-sysupgrade.bin",
+        "zte,g100p-n3-256m": {
+          "filename": "istoreos-zte-zx279133-zte_g100p-n3-256m-squashfs-sysupgrade.bin",
           "size": 34970005,
           "sha256": "e060cc121fe45e2b61054253742b81b40f2fb9f0e463ab0eb68a31d5d2e2e215",
           "compat_version": "1.0",
-          "url": "https://github.com/Heroicus/ZWRT-G100S-17N3/releases/download/v2.0.0/istoreos-zte-zx279133-zte_g100p-17n3-256m-squashfs-sysupgrade.bin"
+          "url": "https://github.com/Heroicus/ZWRT-G100S-17N3/releases/download/v2.0.0/istoreos-zte-zx279133-zte_g100p-n3-256m-squashfs-sysupgrade.bin"
         },
         "zte,g100s-17n3": {
           "filename": "istoreos-zte-zx279133-zte_g100s-17n3-squashfs-sysupgrade.bin",

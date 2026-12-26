@@ -221,10 +221,10 @@ boards:
     hardware_validation_status: "verified_baseline_except_fttr_loaded_throughput"
     ga_board_qualification: "required"
 
-  g100p-17n3-256m:
-    board_id: "g100p-17n3-256m"
-    compatible: "zte,g100p-17n3-256m"
-    display_name: "G100P-17N3 (256M NAND)"
+  g100p-n3-256m:
+    board_id: "g100p-n3-256m"
+    compatible: "zte,g100p-n3-256m"
+    display_name: "G100P-N3 (256M NAND)"
     vid: 10
     compat_version: "1.0"
     default_first_boot_lan_ip: "192.168.1.1"

@@ -22,7 +22,7 @@ board_ga_qualification:
     ga_eligible: true
     requires_hardware_signoff: true
     fttr_loaded_throughput_note: "FTTR remains Experimental until multi-ONU loaded hardware test passes"
-  g100p-17n3-256m:
+  g100p-n3-256m:
     ga_eligible: true
     requires_hardware_signoff: true
     flash_constraint: "Winbond W25N02GV only; Heyang HYF2GQ4UTACAE remains read-only isolated"
@@ -43,7 +43,7 @@ gates:
     domains: ["F1", "F6", "F9"]
     criteria:
       - "Offline local setup wizard sets admin password and verifies board identity"
-      - "Honors board-specific first-boot LAN IP (192.168.100.1 on G100S-17N3, 192.168.1.1 on G100P-17N3-256M/17N6)"
+      - "Honors board-specific first-boot LAN IP (192.168.100.1 on G100S-17N3, 192.168.1.1 on G100P-N3-256M/17N6)"
       - "Explicit initialized marker, setup failure recovery, and direct entry into ferro-cockpit"
 
   - id: G02

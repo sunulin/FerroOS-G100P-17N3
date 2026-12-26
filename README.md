@@ -1,4 +1,11 @@
-# FerroOS v4.0.4（铁核）· 中兴 G100 系列社区固件
+# FerroOS v4.0.4（铁核）· 中兴 **G100P-N3** 定制固件（原 G100 系列社区固件）
+
+> **本仓库是面向中兴 ZXEN G100P-N3（ZX279133 + ZX279201/UX3326S mini-OLT + MT7916 Wi-Fi 6）的 FerroOS 4.0.4 定制分支**，在上游 G100 系列固件基础上加入了本机移植与 FTTR 下联修复：
+>
+> - 新增 `zte,g100p-n3` 板级支持（DTS / 默认配置 / LED / 镜像与升级脚本 / ferro-apid 板级能力），并给 `g100s-17n3.dts` 增加 `zte,gpio-init`（驱动置高 ZX279201 GPIO3/4，否则 mini-OLT 解调随机、从光猫卡在 O3）
+> - FTTR 从光猫（G1612 等）可完整注册上线：稳态 BWmap 每次 poll 刷新（OMCI stop-and-wait 可过）、provisioning 期 250 ms 轮询，OMCI 下发成功到 `OMCI_SYNCED`
+> - 「无线 → FTTR 从光猫」与「无线 → Mesh 组网」页面支持逐台/逐节点管理：改别名/白名单、重启 ONU、隔离/解除隔离、删除登记、移除节点
+> - 实机排障与验证记录见 [`docs/architecture/11-fttr-1p244g-native-probe-zh.md`](docs/architecture/11-fttr-1p244g-native-probe-zh.md)（§38–§41）
 
 [![Release v4.0.4](https://img.shields.io/badge/release-v4.0.4-2563eb)][release] [![OpenWrt 25.12.6](https://img.shields.io/badge/OpenWrt-25.12.6-0f766e)](https://openwrt.org/) [![0 LuCI · Pure Rust](https://img.shields.io/badge/Control%20Plane-Pure%20Rust%20%C2%B7%200%20LuCI-ea580c)][release] [![Linux 7.3.8](https://img.shields.io/badge/Linux-7.3.8-334155)][kmods]
 
@@ -15,7 +22,7 @@
 
 1. **后台地址与默认密码（别再输 `password` 或点 `/cgi-bin/luci`！）**：
    - **Web 入口**：直接访问 **`http://<管理IP>/`**（自动跳转 `/ferro/`，旧版 `/cgi-bin/luci` 书签在 4.0 已移除，遇缓存异常请 `Ctrl+F5`）。
-   - **全新刷机默认 IP**：`G100S/P-17N3 512M` 为 **`192.168.100.1`**；`G100P-17N3 256M` 与 `G100P-17N6` 为 **`192.168.1.1`**（保留配置升级沿用你原设定的 LAN IP）。
+   - **全新刷机默认 IP**：`G100S/P-17N3 512M` 为 **`192.168.100.1`**；`G100P-N3 256M` 与 `G100P-17N6` 为 **`192.168.1.1`**（保留配置升级沿用你原设定的 LAN IP）。
    - **默认密码**：全新刷机 / 恢复出厂后 **`root` 为空密码**，登录页留空直接登录，进后台自动弹窗设密码；保留配置升级沿用原系统 `root` 密码。
 2. **4.0.x 与 3.3.1 怎么选？**
    - **`v4.0.4`（推荐主力版）**：纯 Rust 零 LuCI，超低内存（可用 ~238 MB）+ ~3% 空闲 CPU + Apple 风格原生控制台 + 一键满速优化 + 10 项可选插件按需开关 + 内置网页端 APK 软件包管理；
@@ -34,8 +41,8 @@
 
 | 版本 | 适用机型与布局 | 同布局升级 | 首次迁移 |
 | --- | --- | --- | --- |
-| **G100S/P-17N3 512M 版本**<br>`zte,g100s-17n3` | G100S-17N3 及 512M 版 G100P-17N3<br>464M 可用单区 · compat 2.0 · 默认 IP `192.168.100.1` | [G100SP-17N3-512M-sysupgrade.bin][n3-512-bin] | [RAM 过渡包][n3-512-ram] · [指南](docs/INSTALL_GUIDE_ZH.md) |
-| **G100S/P-17N3 256M 版本**<br>`zte,g100p-17n3-256m` | 256M 闪存版 G100P-17N3<br>213M 可用单区 · compat 1.0 · 默认 IP `192.168.1.1` | [G100SP-17N3-256M-sysupgrade.bin][n3-256-bin] | [RAM 过渡包][n3-256-ram] · [指南](docs/G100P_256M_PORT_ZH.md) |
+| **G100S/P-17N3 512M 版本**<br>`zte,g100s-17n3` | G100S-17N3 及 512M 版 G100P-N3<br>464M 可用单区 · compat 2.0 · 默认 IP `192.168.100.1` | [G100SP-17N3-512M-sysupgrade.bin][n3-512-bin] | [RAM 过渡包][n3-512-ram] · [指南](docs/INSTALL_GUIDE_ZH.md) |
+| **G100S/P-17N3 256M 版本**<br>`zte,g100p-n3-256m` | 256M 闪存版 G100P-N3<br>213M 可用单区 · compat 1.0 · 默认 IP `192.168.1.1` | [G100SP-17N3-256M-sysupgrade.bin][n3-256-bin] | [RAM 过渡包][n3-256-ram] · [指南](docs/G100P_256M_PORT_ZH.md) |
 | **G100S/P-17N6 512M 版本**<br>`zte,g100p-17n6` | G100P-17N6，`vid=11`，512M 闪存 / 464M 可用单区，compat 2.0，默认 IP `192.168.1.1`。GN28L96 支持 `xgpon` / `xgspon` / `10gepon_sym`。 | [G100SP-17N6-512M-sysupgrade.bin][n6-bin] | [RAM 过渡包][n6-ram] · [指南](docs/INSTALL_GUIDE_ZH.md#n6-transit) |
 
 ### 刷机与硬件红线
@@ -56,7 +63,7 @@
 ### v4.0.3（`seq=403`）
 - **FTTR `zwrt-olt` 实时态读取修复**（致谢 [mayipashu](https://github.com/mayipashu) PR `#28`）：`ferro-apid` 优先读取 `/var/run/zwrt-olt/state.json`（含 `/proc/<pid>` 进程存活校验与空 `status` 防护），并在 `zwrt-olt` 独占光口时跳过冗余 `ubus` 调用，解决 `zwrt-olt` 带起从光猫时界面误显「已停止 / 0 台」的问题。
 - **物理网口 WAN 状态与拓扑修复**（致谢 [568379030](https://github.com/568379030) PR `#30`）：关闭内置 PON、使用 2.5G `lan1` 等以太网口作 WAN 时正确识别物理 WAN 口与默认路由出口，总览拓扑显示绿色「WAN 网口 `LAN1` · 已连接」，不再误报「外网未连接 / 等待光路注册」（内置 PON 拨号机型行为不变）。
-- **多机型登录页型号动态识别**（致谢 [yxs123321](https://github.com/yxs123321) Discussion `#29`）：未登录态 `/api/healthz` 到达后原地更新登录页机型显示（`G100P-17N6` / `G100P-17N3-256M`），不重置已输入账密；同步动态化机身 SVG 标识。
+- **多机型登录页型号动态识别**（致谢 [yxs123321](https://github.com/yxs123321) Discussion `#29`）：未登录态 `/api/healthz` 到达后原地更新登录页机型显示（`G100P-17N6` / `G100P-N3-256M`），不重置已输入账密；同步动态化机身 SVG 标识。
 - **内核 ABI 零变动**：沿用 `Linux 7.3.8 r26`，`kmods/v4.0.3` 完整签名同步。
 
 ### v4.0.2（`seq=402`）

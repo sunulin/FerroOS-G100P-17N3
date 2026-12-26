@@ -1,4 +1,4 @@
-# FerroOS 定制补丁包 · G100P-17N3
+# FerroOS 定制补丁包 · G100P-N3
 
 基于 `Heroicus/ZWRT-G100S-17N3`（FerroOS 铁核，iStoreOS 25.12 / Linux 7.3.8）的定制补丁，用于生成你自己的刷机包。
 
@@ -78,7 +78,7 @@ FerroOS-custom-patches/
 
 ### 核心机制
 
-正式生成库为 **`sunulin/FerroOS-G100P-17N3`**（独立仓库，已从旧 fork 复制完整 git 历史）。它虽不是 GitHub 意义上的 Fork，但已配置 `upstream` remote 指向 `Heroicus/ZWRT-G100S-17N3`，`sync-upstream.sh` 通过 `git fetch upstream && merge` 同样能跟随上游更新，效果与 Fork 一致。固件只在这个库编译，不涉及 HG5585F-CU 等其他仓库。
+正式生成库为 **`sunulin/FerroOS-G100P-N3`**（独立仓库，已从旧 fork 复制完整 git 历史）。它虽不是 GitHub 意义上的 Fork，但已配置 `upstream` remote 指向 `Heroicus/ZWRT-G100S-17N3`，`sync-upstream.sh` 通过 `git fetch upstream && merge` 同样能跟随上游更新，效果与 Fork 一致。固件只在这个库编译，不涉及 HG5585F-CU 等其他仓库。
 
 | 环节 | 做法 | 是否自动 |
 |---|---|---|
@@ -92,8 +92,8 @@ FerroOS-custom-patches/
 
 ```bash
 # 1. clone 正式生成库
-git clone https://github.com/sunulin/FerroOS-G100P-17N3.git
-cd FerroOS-G100P-17N3
+git clone https://github.com/sunulin/FerroOS-G100P-N3.git
+cd FerroOS-G100P-N3
 # 2. 确认 upstream 已指向上游（新库已预配置）
 git remote add upstream https://github.com/Heroicus/ZWRT-G100S-17N3.git 2>/dev/null || true
 

@@ -1,6 +1,6 @@
 # 04 · 全光组网无缝漫游架构（802.11k/11v + Wi-Fi 7 MLD + FDB 零黑洞）
 
-本文档说明 ZTE ZXEN G100S-17N3 / G100P-17N3 iStoreOS 固件中**全光组网无缝漫游系统**的设计动机、原厂逆向对照、核心组件实现（`hostapd r9`、`usteer r4`、`luci-app-zte-roam r3`）以及已验证项与待扩展边界，方便开发者理解和移植到其他 ZX279133 / MT799x / OpenWrt Wi-Fi 7 平台。
+本文档说明 ZTE ZXEN G100S-17N3 / G100P-N3 iStoreOS 固件中**全光组网无缝漫游系统**的设计动机、原厂逆向对照、核心组件实现（`hostapd r9`、`usteer r4`、`luci-app-zte-roam r3`）以及已验证项与待扩展边界，方便开发者理解和移植到其他 ZX279133 / MT799x / OpenWrt Wi-Fi 7 平台。
 
 ---
 

@@ -60,7 +60,7 @@ flowchart TD
 | `admin/ont/diagnostics` | 光猫模块 → 诊断维护 | `luci-app-zte-pon 4.0.0-r6` | `htdocs/luci-static/resources/view/zte-pon/diagnostics.js` | 光路重注册/校准、Mini-OLT 1490nm 激光安全控制、MTD 原厂备份、结构化 OMCI/事件抓包分析 |
 | `admin/network/zte-iptv` | 网络 → IPTV 专网 | `luci-app-zte-iptv 2.0.0-r11` | `htdocs/luci-static/resources/view/zte-iptv/main.js` | 专网桥连、纯 fw4 OMCProxy 组播代理、MSD+FCC 单播转换与 M3U 转换工具 |
 
-> **注**：`luci-app-zte-fwslot` 在 Makefile 中仅面向 `zte_zxslc-sr1010` 构建，不安装在 G100S-17N3 / G100P-17N3 固件中。
+> **注**：`luci-app-zte-fwslot` 在 Makefile 中仅面向 `zte_zxslc-sr1010` 构建，不安装在 G100S-17N3 / G100P-N3 固件中。
 
 ---
 

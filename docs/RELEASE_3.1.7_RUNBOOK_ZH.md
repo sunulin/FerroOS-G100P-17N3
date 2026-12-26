@@ -2,7 +2,7 @@
 
 > 内部发版操作手册（release-eng）。`RELEASE_SHA` 为最终发布提交（含版本 bump），
 > 构建/OTA 签名/manifest/verify 全部使用同一个 40 位 SHA。
-> 本版修复 G100S-17N3 SFP/RJ45 控制脚：G100S 的 SEL 在 PCA9535 @0x22 P1_2（板表 0xba），P1_1 是低有效 SERDES_EN；G100P-17N3 SEL 在 P1_1（0xb9）。驱动按 live vid=14/10 选择 SEL bit 并在切换前拉低 P1_1。实测 G100S 接 2.5G SFP 模块 `sfp_combo=auto`、2500BASE-X 起链 2500Mbps/Full、DHCP 正常。其余继承 3.1.6 的恢复出厂修复和 3.1.5。
+> 本版修复 G100S-17N3 SFP/RJ45 控制脚：G100S 的 SEL 在 PCA9535 @0x22 P1_2（板表 0xba），P1_1 是低有效 SERDES_EN；G100P-N3 SEL 在 P1_1（0xb9）。驱动按 live vid=14/10 选择 SEL bit 并在切换前拉低 P1_1。实测 G100S 接 2.5G SFP 模块 `sfp_combo=auto`、2500BASE-X 起链 2500Mbps/Full、DHCP 正常。其余继承 3.1.6 的恢复出厂修复和 3.1.5。
 
 ## ⚠️ 旧版（3.0.x / 3.1.0）升级前必读（继承 3.1.1）
 
@@ -78,7 +78,7 @@ for option in SIGNED_PACKAGES SIGNATURE_CHECK USE_APK TARGET_MULTI_PROFILE \
   PACKAGE_usteer PACKAGE_zte-miniolt PACKAGE_luci-app-zte-roam \
   PACKAGE_zte-meshd PACKAGE_luci-app-zte-mesh \
   TARGET_DEVICE_zte_zx279133_DEVICE_zte_g100s-17n3 \
-  TARGET_DEVICE_zte_zx279133_DEVICE_zte_g100p-17n3-256m \
+  TARGET_DEVICE_zte_zx279133_DEVICE_zte_g100p-n3-256m \
   TARGET_DEVICE_zte_zx279133_DEVICE_zte_g100p-17n6; do
   grep -Fxq "CONFIG_$option=y" .config || { echo "MISSING CONFIG_$option"; exit 1; }
 done
@@ -147,7 +147,7 @@ ls -1 | grep -v '^SHA256SUMS.txt$' | LC_ALL=C sort | xargs sha256sum > SHA256SUM
 sha256sum -c SHA256SUMS.txt
 ```
 
-`ota/notes-3.1.7.txt` 必须写明：修复 G100S-17N3 SFP/RJ45 控制脚（SEL 在 PCA9535 @0x22 P1_2，P1_1 为低有效 SERDES_EN；G100P-17N3 SEL 在 P1_1，驱动按 live vid=14/10 选择 bit）；真实 2.5G SFP 模块验证 2500BASE-X 2500Mbps/Full + DHCP；继承 3.1.6 恢复出厂修复和 3.1.5（SFP 主机模式扩展、多拨 MAC/LOID/SN 上游身份）。
+`ota/notes-3.1.7.txt` 必须写明：修复 G100S-17N3 SFP/RJ45 控制脚（SEL 在 PCA9535 @0x22 P1_2，P1_1 为低有效 SERDES_EN；G100P-N3 SEL 在 P1_1，驱动按 live vid=14/10 选择 bit）；真实 2.5G SFP 模块验证 2500BASE-X 2500Mbps/Full + DHCP；继承 3.1.6 恢复出厂修复和 3.1.5（SFP 主机模式扩展、多拨 MAC/LOID/SN 上游身份）。
 
 ```sh
 EXP=$(python3 -c 'import time; print(int(time.time())+365*86400)')

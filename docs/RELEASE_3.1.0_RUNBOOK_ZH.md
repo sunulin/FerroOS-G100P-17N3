@@ -31,7 +31,7 @@ OTA 签名/manifest 也使用同一 `RELEASE_SHA`。
 - 正式三镜像入口是 `.github/workflows/build-istoreos-g100s.yml` 的“单内核、三 profile”流程
   （`prepare-dual-profile.sh` 合并 3 份 defconfig，`TARGET_MULTI_PROFILE=y`），**不是**
   `build-g100p-256m.sh`（那个脚本只构 256M 单板、输出 `istoreos-` 前缀，已落后于 `ferroos-` 前缀与三镜像流程）。
-- 三个板型：`G100SP-17N3-512M`（zte,g100s-17n3, compat 2.0）、`G100SP-17N3-256M`（zte,g100p-17n3-256m, compat 1.0）、
+- 三个板型：`G100SP-17N3-512M`（zte,g100s-17n3, compat 2.0）、`G100SP-17N3-256M`（zte,g100p-n3-256m, compat 1.0）、
   `G100SP-17N6-512M`（zte,g100p-17n6, compat 2.0）。
 - 构建阶段需要**官方 APK 签名私钥**（`private-key.pem`，公钥 DER SHA-256 必须为
   `56b9ce0342b6c975d5223b160d7a9ec4b76953600908d3a165b1a2b680f12f2c`）：
@@ -104,7 +104,7 @@ for option in SIGNED_PACKAGES SIGNATURE_CHECK USE_APK TARGET_MULTI_PROFILE \
   PACKAGE_kmod-zte-zx279201 PACKAGE_kmod-npu-tun PACKAGE_kmod-mt7996e PACKAGE_wpad-openssl \
   PACKAGE_usteer PACKAGE_zte-miniolt PACKAGE_luci-app-zte-roam \
   TARGET_DEVICE_zte_zx279133_DEVICE_zte_g100s-17n3 \
-  TARGET_DEVICE_zte_zx279133_DEVICE_zte_g100p-17n3-256m \
+  TARGET_DEVICE_zte_zx279133_DEVICE_zte_g100p-n3-256m \
   TARGET_DEVICE_zte_zx279133_DEVICE_zte_g100p-17n6; do
   grep -Fxq "CONFIG_$option=y" .config || { echo "MISSING CONFIG_$option"; exit 1; }
 done

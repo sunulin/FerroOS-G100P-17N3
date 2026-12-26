@@ -11,7 +11,7 @@
 
 ### 1.1 硬件拓扑与分工
 
-在 ZTE ZXEN G100S-17N3 / G100P-17N3 主板上，主控 SoC `ZX279133` 与伴生芯片 `ZX279201`（芯片 ID `0x201d`，FPP 架构）通过 10GBASE-R 内联链路与 SPI 控制总线互联；下行 FTTR 光口由 `ZX279201` 内部的 GPON OLT MAC/SerDes 驱动板载 `UX3326S` BOSA（1490nm TX / 1310nm RX）：
+在 ZTE ZXEN G100S-17N3 / G100P-N3 主板上，主控 SoC `ZX279133` 与伴生芯片 `ZX279201`（芯片 ID `0x201d`，FPP 架构）通过 10GBASE-R 内联链路与 SPI 控制总线互联；下行 FTTR 光口由 `ZX279201` 内部的 GPON OLT MAC/SerDes 驱动板载 `UX3326S` BOSA（1490nm TX / 1310nm RX）：
 
 ```mermaid
 flowchart LR
@@ -165,7 +165,7 @@ sequenceDiagram
 
 标准 `gpon` 依次发送三次上行开销和三次扩展突发长度。开销中的 `AA` 是第三类前导码的**图案**，定界符为 `AB 59 83`；扩展长度为测距前 119、上线后 17 字节。[G.984.3 §9.2.3](https://www.itu.int/rec/T-REC-G.984.3-201401-I/en) 已废弃 `0x02`。序列号请求由带 PLOAMu 标志的 BWmap 授权触发：Alloc-ID 254，起止位置 14201–14213（含首尾）。`gpon-sym` 使用原厂对称模式的专用编码，不将其当作标准 GPON 线格式。
 
-ZX279201 通过独立的 `sn_mem_gpon` 写入并回读四项发现或测距窗口，再由 `0x030aca` 单次触发；业务 A/B 表保持不变。两种模式沿用内核 SerDes 配置，`0x030251` 的 `0x7ff` 是接收器字段，不是标准授权号。以上已对照两份原厂驱动反汇编及 [仿真测试](../../package/zte/zte-rs/crates/zwrt-olt/src/mock_ont.rs)，尚待 G100P-17N3 接 H3C HL202-DU-C 实测确认授权、上行突发和 O5 注册。
+ZX279201 通过独立的 `sn_mem_gpon` 写入并回读四项发现或测距窗口，再由 `0x030aca` 单次触发；业务 A/B 表保持不变。两种模式沿用内核 SerDes 配置，`0x030251` 的 `0x7ff` 是接收器字段，不是标准授权号。以上已对照两份原厂驱动反汇编及 [仿真测试](../../package/zte/zte-rs/crates/zwrt-olt/src/mock_ont.rs)，尚待 G100P-N3 接 H3C HL202-DU-C 实测确认授权、上行突发和 O5 注册。
 
 <a id="downstream-loid"></a>
 
@@ -265,7 +265,7 @@ sequenceDiagram
 | 板型标识 | VID | NAND / UBI | PEB | 兼容版本 | 上联光模块 |
 | --- | ---: | --- | --- | --- | --- |
 | `zte,g100s-17n3` | 14 | 512 / 464 MiB | 256 KiB | 2.0 | GN28L95 |
-| `zte,g100p-17n3-256m` | 10 | 256 / 213 MiB | 128 KiB | 1.0 | GN28L95 |
+| `zte,g100p-n3-256m` | 10 | 256 / 213 MiB | 128 KiB | 1.0 | GN28L95 |
 | `zte,g100p-17n6` | 11 | 512 / 464 MiB | 256 KiB | 2.0 | GN28L96 |
 
 N6 的原厂分区证据支持沿用 512 MiB 布局：环境区从 `0x300000` 开始，参数区从 `0x600000` 开始，内核与 UBI 分别从 `0x1c00000`、`0x2c00000` 开始。板型来自独立设备树，不能由 NAND 大小或兼容版本推断。WOE 保留双端口，N6 不使用 G100S 专用 TCF 内存区。

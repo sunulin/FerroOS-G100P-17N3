@@ -1,6 +1,6 @@
-# G100P-17N3 256 MiB 闪存版移植说明
+# G100P-N3 256 MiB 闪存版移植说明
 
-适用对象：ZTE ZXEN G100P-17N3，`vid=10`，闪存为 **Winbond W25N02GV 256 MiB SPI-NAND**（`/proc/capability/flashid = ef,aa,22`），内存 512 MiB。
+适用对象：ZTE ZXEN G100P-N3，`vid=10`，闪存为 **Winbond W25N02GV 256 MiB SPI-NAND**（`/proc/capability/flashid = ef,aa,22`），内存 512 MiB。
 512 MiB 闪存的 G100S-17N3 继续使用原来的 `zte_g100s-17n3` 设备与 `g100s-migrate-464m.sh`。
 
 ### 禾扬 HYF2GQ4UTACAE 仅限只读验证
@@ -11,9 +11,9 @@
 
 ## 与 512M 版的差异
 
-| 项目 | G100S-17N3（512M） | G100P-17N3（256M，本移植） |
+| 项目 | G100S-17N3（512M） | G100P-N3（256M，本移植） |
 | --- | --- | --- |
-| 设备名 / board_name | `zte_g100s-17n3` / `zte,g100s-17n3` | `zte_g100p-17n3-256m` / `zte,g100p-17n3-256m` |
+| 设备名 / board_name | `zte_g100s-17n3` / `zte,g100s-17n3` | `zte_g100p-n3-256m` / `zte,g100p-n3-256m` |
 | 擦除块 / 页 | 256 KiB / 4 KiB | 128 KiB / 2 KiB |
 | U-Boot env | `0x300000`，2 个扇区 | `0x280000`，1 个 128 KiB 扇区（位于原厂 u-boot 分区内） |
 | kernel（mtd7） | 16 MiB @ `0x1c00000` | 16 MiB @ `0x1700000` |

@@ -1742,7 +1742,7 @@ Web 侧继续否掉：
 
 ### 38.1 阻塞点 A：GPIO3/GPIO4 必须由内核 DTS 置高
 
-- 上游 `README`（vhu231/ZWRT-G100P-17N3）明确写出：原厂开机时把 ZX279201 的 GPIO3、GPIO4
+- 上游 `README`（vhu231/ZWRT-G100P-N3）明确写出：原厂开机时把 ZX279201 的 GPIO3、GPIO4
   设成输出高，之后才初始化 UX3326S 下行走芯；GPIO3 不设时 mini-OLT 能收到突发但**比特近乎随机**，
   从猫永远停在 O3；GPIO4 不设则收光功率读数无效。
 - ZWRT-Mod 的 G100S/G100P DTS 使用 `zte,gpio-init = <0x00180018 0x00000018>;`，

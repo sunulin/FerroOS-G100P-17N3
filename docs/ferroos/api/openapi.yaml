@@ -115,11 +115,11 @@ components:
       properties:
         board_id:
           type: string
-          enum: ["g100s-17n3", "g100p-17n3-256m", "g100p-17n6", "unknown"]
+          enum: ["g100s-17n3", "g100p-n3-256m", "g100p-17n6", "unknown"]
           description: "Canonical FerroOS short board slug"
         compatible:
           type: string
-          enum: ["zte,g100s-17n3", "zte,g100p-17n3-256m", "zte,g100p-17n6", "unknown"]
+          enum: ["zte,g100s-17n3", "zte,g100p-n3-256m", "zte,g100p-17n6", "unknown"]
           description: "Device Tree /proc/device-tree/compatible string"
 
     ApiError:

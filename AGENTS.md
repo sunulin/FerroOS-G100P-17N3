@@ -7,7 +7,7 @@ Engineering guide and review invariants for `ZWRT-G100S-17N3` — dual-board com
 | Board | Flash / Single UBI | Board Name | `compat_version` |
 | --- | --- | --- | --- |
 | **G100S-17N3** | 512 MiB NAND / 464 MiB UBI (`0x1d000000`) | `zte,g100s-17n3` | `2.0` |
-| **G100P-17N3** | 256 MiB NAND / 213 MiB UBI (`0x0d500000`) | `zte,g100p-17n3-256m` | `1.0` |
+| **G100P-N3** | 256 MiB NAND / 213 MiB UBI (`0x0d500000`) | `zte,g100p-n3-256m` | `1.0` |
 
 Both targets share one Linux 7.3.8 kernel build and differ in DTS, boot/partition layout, and target profile. Never cross-flash or mix board layouts.
 
@@ -18,7 +18,7 @@ Both targets share one Linux 7.3.8 kernel build and differ in DTS, boot/partitio
 - `package/zte/zte-rs/` — Offline-locked pure-Rust workspace (`zte-core-bin`, `zte-pon-core`, `zte-pon-omci`, `zte-pon-mgr`, `zte-npu-ctl`, `zte-ota`, `zwrt-olt`, `zte-sys`, etc.).
 - `package/zte/zte-pon-tools/` — Frozen `zte_pon_shm.h` ABI header and C PON / EPON OAM reference tools.
 - `package/zte/luci-theme-zwrt/`, `package/zte/luci-app-zte-*/` — Light-mode, plain-Chinese LuCI 25.12 theme and management views.
-- `configs/` — Board defconfigs (`g100s-17n3-istoreos-25.12.defconfig`, `g100p-17n3-256m-istoreos-25.12.defconfig`).
+- `configs/` — Board defconfigs (`g100s-17n3-istoreos-25.12.defconfig`, `g100p-n3-256m-istoreos-25.12.defconfig`).
 - `tools/g100s-17n3/` — Build preparation, release staging, and offline host verification tooling.
 - `tests/` — Host-runnable offline test suites (`accel`, `dataplane`, `fault-injection`, `home`, `ksmbd`, `ota`, `pon`, `release`, `ui`, `wifi7`, `woe`).
 
@@ -46,7 +46,7 @@ git diff --check
 
 Every change and automated review MUST enforce the following hard invariants:
 
-1. **Never modify the single UBI partition layout**: Do not change DTS MTD partition offsets/sizes or board `compat_version` (`2.0` for `zte,g100s-17n3`, `1.0` for `zte,g100p-17n3-256m`).
+1. **Never modify the single UBI partition layout**: Do not change DTS MTD partition offsets/sizes or board `compat_version` (`2.0` for `zte,g100s-17n3`, `1.0` for `zte,g100p-n3-256m`).
 2. **Preserve fixed-rail CPU OPP cap and DDR carveout**: Keep the CPU frequency ceiling at `1200 MHz` (never enable `1300 MHz` or `1400 MHz` OPPs on fixed-rail hardware) and preserve the `idm_reserved=3M` DDR reserved-memory carveout.
 3. **Use clean, permanent naming**: Keep stable unversioned paths (`ota/latest.json` and `ota/latest.json.sig`); never add version-stamped filenames (such as `*210*` or `*v2*`) and never leak internal patch numbers, PR/issue jargon, or temporary milestone labels into public UI strings, documentation, or user-facing logs.
 4. **Enforce sole ZWRT theme and plain-Chinese light-mode LuCI UI invariants**: Ship `luci-theme-zwrt` as the sole built-in LuCI theme (never reintroduce `luci-theme-argon`, `luci-theme-bootstrap`, `luci-theme-design`, or `luci-app-argon-config`), keep all LuCI views in plain Chinese with the light-mode visual system, never emit `<header>` tags inside LuCI view markup/DOM, and never reintroduce `quickstart` or `samba4`/`unishare`.

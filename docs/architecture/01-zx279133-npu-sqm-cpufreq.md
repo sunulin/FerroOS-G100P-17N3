@@ -1,6 +1,6 @@
 # ZX279133 NPU 数据面、硬件 SQM v5 与固定供电轨 CPUFreq 架构
 
-本文档面向参与中兴 `ZX279133`（含 `G100S-17N3` 512 MiB / `G100P-17N3` 256 MiB 及同平台单板）OpenWrt/iStoreOS 移植与调优的开发者，系统梳理 SoC 硬件转发面（NPU/PPU/SE-DDR/TM/IDM/WOE）、硬件 SQM v5 与 OAF v2 DPI 架构、`v1.4.x` 关键稳定性修复，以及与原厂硬件供电轨对齐的 `688–1200 MHz` CPUFreq 与光口 `I2C1` 引脚保护设计。
+本文档面向参与中兴 `ZX279133`（含 `G100S-17N3` 512 MiB / `G100P-N3` 256 MiB 及同平台单板）OpenWrt/iStoreOS 移植与调优的开发者，系统梳理 SoC 硬件转发面（NPU/PPU/SE-DDR/TM/IDM/WOE）、硬件 SQM v5 与 OAF v2 DPI 架构、`v1.4.x` 关键稳定性修复，以及与原厂硬件供电轨对齐的 `688–1200 MHz` CPUFreq 与光口 `I2C1` 引脚保护设计。
 
 ---
 
@@ -62,7 +62,7 @@ flowchart LR
 
 ### 伴生交换机 `ZX279201` 与 `lan1` 端口抽象
 
-在 `G100S-17N3` / `G100P-17N3` 上，`ZX279133` 的 `XMAC0/XPCS0`（10GBASE-R）连接至伴生芯片 `ZX279201`，而面板上的 2.5GbE RJ45 口挂接在 `ZX279201` 的 `UNI57`（经 `RTL8221B` PHY）。
+在 `G100S-17N3` / `G100P-N3` 上，`ZX279133` 的 `XMAC0/XPCS0`（10GBASE-R）连接至伴生芯片 `ZX279201`，而面板上的 2.5GbE RJ45 口挂接在 `ZX279201` 的 `UNI57`（经 `RTL8221B` PHY）。
 - `431` + `730` + `736` + `747` 将 `UNI57` 抽象为标准用户网口 `lan1`，把原始 `XMAC0` conduit 收口为内部口 `eth0`，并保证 SDT0 VLAN 出向位图与 QoS/WAN 状态统计均锚定在 `lan1`。
 - `762-mfd-zx279201-recover-g100-rj45-pcs-on-reconnect.patch` 解决了 `RTL8221B` 拔插重协商后 `ZX279201 XMAC3` PCS 失锁导致 `lan1` 假在线的问题。
 
@@ -136,7 +136,7 @@ flowchart TD
 
 ### 4.1 原厂 DTB 剖析与 `1300 MHz` 掉电根因（实机验证）
 
-在公共 SoC 设备树 `target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133.dtsi` 中，继承自路由器平台的 `cpu_opp_table` 共有 8 档频率（`500..1400 MHz`），并关联了 `cpu_regulator`（`pwms = <&pwm 1 1600 0>`，即 `PWM1`）。但在 **光猫 / FTTR 硬件（`G100S-17N3` / `G100P-17N3`）** 上，我们结合未加密的原厂 `ZX279133` ONU DTB、pinctrl 寄存器映射、原厂启动脚本与实机逐档压测，确认了完整的物理真相：
+在公共 SoC 设备树 `target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133.dtsi` 中，继承自路由器平台的 `cpu_opp_table` 共有 8 档频率（`500..1400 MHz`），并关联了 `cpu_regulator`（`pwms = <&pwm 1 1600 0>`，即 `PWM1`）。但在 **光猫 / FTTR 硬件（`G100S-17N3` / `G100P-N3`）** 上，我们结合未加密的原厂 `ZX279133` ONU DTB、pinctrl 寄存器映射、原厂启动脚本与实机逐档压测，确认了完整的物理真相：
 
 1. **引脚与 PWM 通道映射（`110-pinctrl-zx279133.patch`）**：
    - `ZX279133` 的 4 路 PWM 引脚为 `p0-8`（`PWM0`，mux=1）、**`p0-9`（`PWM1`，mux=1）**、`p0-12`（`PWM2`，mux=2）、`p0-13`（`PWM3`，mux=2）。
@@ -176,7 +176,7 @@ flowchart LR
 ```
 
 ### 4.2 DTS 净空与防倒挂 sysfs 写入序
-- **纯净固定轨 DTS（`target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-g100s-17n3.dts`，自动被 `g100p-17n3-256m.dts` 继承）**：
+- **纯净固定轨 DTS（`target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-g100s-17n3.dts`，自动被 `g100p-n3-256m.dts` 继承）**：
   1. 在 `/cpus/cpu@0` 与 `/cpus/cpu@1` 中 `/delete-property/ cpu-supply;`，并禁用 `&cpu_regulator` 与 `&pwm`，与原厂 ZTE ONU DTB 保持一致；Linux 6.12 `cpufreq-dt` + OPP 核心自动走纯时钟调频路径（零报错、零虚假电压读数、绝不触碰 `p0-8`/`p0-9`/`p0-13`）；
   2. 禁用 `&cpu_opp_table` 中的 `opp-1300000000` 与 `opp-1400000000`，仅暴露已实机烤机通过的 `500..1200 MHz` 6 档频率。
 - **首启默认（`target/linux/zte/zx279133/base-files/etc/uci-defaults/95-g100s-17n3-defaults`）**：默认 `governor='schedutil'`、`minfreq='688128'`、`maxfreq='1200000'`，兼顾空载零跳频与原厂满载算力。
